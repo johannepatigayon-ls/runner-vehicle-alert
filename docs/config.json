@@ -1,0 +1,27 @@
+{
+  "threshold": 0.35,
+  "cooldown_seconds": 4,
+  "hits_needed": 1,
+  "hits_window": 3,
+  "min_loudness": 0.0002,
+  "target_loudness": 0.1,
+  "max_boost": 16,
+  "watched_classes": [
+    "Motor vehicle (road)",
+    "Car",
+    "Vehicle horn, car horn, honking",
+    "Car passing by",
+    "Truck",
+    "Air horn, truck horn",
+    "Bus",
+    "Motorcycle",
+    "Traffic noise, roadway noise",
+    "Engine",
+    "Light engine (high frequency)",
+    "Medium engine (mid frequency)",
+    "Heavy engine (low frequency)",
+    "Engine starting",
+    "Idling",
+    "Accelerating, revving, vroom"
+  ]
+}

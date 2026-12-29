@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Privacy lock: the browser blocks this page from contacting any other website. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Vehicle Alert</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Vehicle Alert</h1>
+  <p class="warn">Extra warning only. It can miss vehicles and give false alerts. Always look around and follow traffic and race rules.</p>
+
+  <section id="status" class="off" aria-live="assertive">
+    <div id="state">OFF</div>
+    <div id="detail">Not listening</div>
+  </section>
+
+  <button id="start">Start listening</button>
+  <button id="stop" hidden>Hold to stop</button>
+  <p id="why">After you tap Start, your phone asks for the microphone. It is used only to listen for vehicle sounds. The sound stays on this phone. It is never saved or sent.</p>
+  <p id="screen" hidden>Keep this page open and the screen on. Listening stops if you lock the phone or switch apps.</p>
+
+  <section class="card">
+    <label>Sensitivity
+      <select id="sensitivity">
+        <option value="high">High: more alerts, more false alarms</option>
+        <option value="normal" selected>Normal</option>
+        <option value="low">Low: fewer alerts, misses more</option>
+      </select>
+    </label>
+    <label>Seconds between beeps
+      <select id="cooldown"><option>2</option><option>4</option><option>6</option><option>10</option></select>
+    </label>
+    <label>Beep volume <input id="volume" type="range" min="0.1" max="1" step="0.1" value="0.6"></label>
+    <label id="micRow" hidden>Microphone <select id="mic"></select></label>
+    <button id="test" class="small">Test beep</button>
+  </section>
+
+  <section class="card">
+    <h2>Alerts: <span id="count">0</span></h2>
+    <ol id="log"></ol>
+    <button id="save" class="small">Save log (CSV)</button>
+    <button id="clear" class="small">Delete log</button>
+  </section>
+
+  <details class="card">
+    <summary>Privacy and credits</summary>
+    <p>All detection runs on this phone. No sound is saved or sent. The log has only the time, sound class and score. It stays in this browser until you delete it. There are no accounts, ads, analytics or location.</p>
+    <p>The website host can see normal visit details, such as your IP address, when the page loads.</p>
+    <p>Uses YAMNet and MediaPipe by Google, Apache License 2.0 (<a href="vendor/LICENSE.txt">license</a>, <a href="vendor/NOTICE.txt">notices</a>). YAMNet was trained on AudioSet (dataset CC BY 4.0, ontology CC BY-SA 4.0).</p>
+  </details>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
