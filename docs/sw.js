@@ -1,6 +1,6 @@
 // Keeps a copy of the page on the phone, so it still opens with weak signal.
 // It uses the newest version when online.
-const CACHE = "vehicle-alert-4";
+const CACHE = "vehicle-alert-5";
 const FILES = ["./", "style.css", "app.js", "logic.js", "mic-worklet.js", "config.json",
   "models/yamnet.tflite", "vendor/mediapipe-1.1.1/audio_bundle.mjs",
   "vendor/mediapipe-1.1.1/audio_wasm_internal.js", "vendor/mediapipe-1.1.1/audio_wasm_internal.wasm"];

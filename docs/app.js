@@ -1,7 +1,7 @@
 import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js";
 import { AudioClassifier } from "./vendor/mediapipe-1.1.1/audio_bundle.mjs";
 
-const VERSION = "4";
+const VERSION = "5";
 const $ = (id) => document.getElementById(id);
 const MODEL_SIZE = 15600;   // YAMNet input: 0.975 seconds at 16000 Hz
 const LOG_KEY = "vehicle-alert-log";
@@ -12,6 +12,7 @@ let buffer = new Float32Array(0);
 let running = false, lastSound = 0, alertTimer, holdTimer;
 let recovering = false;   // true while the mic is being opened again
 let pickedMic = "", knownMics = "", micName = "";
+let headsetOut = false, lastBeep = "none yet";
 let log = readLog();
 
 function readLog() {
@@ -51,29 +52,56 @@ async function beep(notes) {
   await wait(notes.length * 170 + 60);
 }
 
-// While the mic is open, an iPhone can send all sound to its speaker, even with a
-// headset plugged in. So we close the mic, beep, then open the mic again.
-function pausesMic() {
-  const way = $("beepWay").value;
-  return way === "pause" || (way === "auto" && isIPhone && isPhoneMic(micName));
+// While its own mic is open, an iPhone sends all sound to its speaker, even with a headset
+// plugged in (https://bugs.webkit.org/show_bug.cgi?id=337594). Closing the mic brings the
+// sound back to the headset. So we close the mic, beep, then open the mic again.
+const pausesMic = () => isIPhone && isPhoneMic(micName) && headsetOut;
+
+async function outputs() {
+  const all = await navigator.mediaDevices.enumerateDevices();
+  return all.filter((d) => d.kind === "audiooutput");
+}
+const isPhoneSpeaker = (label) => /speaker|receiver/i.test(label);
+
+// Waits until the iPhone says that sound no longer goes to its speaker.
+async function leaveSpeaker() {
+  const began = performance.now();
+  let label = "";
+  for (const type of ["playback", "auto"]) {
+    await context.suspend();
+    setSession(type);
+    await context.resume();
+    for (let i = 0; i < 12; i++) {
+      await wait(100);
+      const all = await outputs();
+      label = (all.find((d) => d.deviceId === "default") || all[0])?.label || "";
+      if (label && !isPhoneSpeaker(label)) {
+        await wait(100);
+        return `${label} after ${Math.round(performance.now() - began)} ms (${type})`;
+      }
+      if (!label && i > 5) return "not known";   // this phone does not tell us
+    }
+  }
+  return `${label} (did not leave the speaker)`;
 }
 
+const reasonOf = (e) => e.name === "NotAllowedError"
+  ? "Safari blocked the mic. Hold Stop, then start again and allow the mic." : e.message;
+
 async function soundBeep(notes) {
-  if (!running || recovering || !pausesMic()) return beep(notes);
+  if (!running || recovering) return beep(notes);
+  if (!pausesMic()) { lastBeep = "mic stayed on"; return beep(notes); }
   recovering = true;
   try {
     closeMic();
-    setSession("playback");
-    await wait(200);                      // time for the phone to move sound to the headset
-    await context.resume();
-    await beep(notes);
+    lastBeep = await leaveSpeaker();
+    if (running) await beep(notes);
     if (running) await openMic();
     lastSound = performance.now();
   } catch (e) {
-    failed(e.name === "NotAllowedError"
-      ? "Safari blocked the mic after the beep. Set Beep method to Keep mic on, then start again." : e.message);
+    failed(reasonOf(e));
   }
-  if (!running) closeMic();               // Stop was pressed during the beep
+  if (!running) { closeMic(); setSession("auto"); }   // Stop was pressed during the beep
   recovering = false;
 }
 const vehicleBeep = () => soundBeep([1000, 1500, 1000]);
@@ -178,6 +206,8 @@ async function openMic() {
   $("mic").replaceChildren(...mics.map((d, i) => new Option(d.label || `Microphone ${i + 1}`, d.deviceId, false, d.deviceId === current)));
   $("micRow").hidden = mics.length < 2;
   micName = track.label || "Unknown mic";
+  const outs = await outputs();
+  headsetOut = !outs.length || outs.some((d) => d.deviceId !== "default" && !isPhoneSpeaker(d.label));
   showMic(mics);
 }
 
@@ -186,7 +216,10 @@ function showMic(mics) {
   $("micNow").className = phone ? "phone" : "headset";
   $("micTitle").textContent = phone ? "USING IPHONE MIC" : "USING HEADSET OR OTHER MIC";
   $("micName").textContent = phone && mics.length < 2
-    ? `${micName}. No headset mic was found, so check the plug.` : micName;
+    ? `${micName}. ${
+      !headsetOut ? "No headset found, so the beep uses the speaker."
+      : lastBeep.includes("did not leave") ? "The last beep was still on the speaker."
+      : "The mic pauses so the beep can go to your headset."}` : micName;
   $("micNow").hidden = false;
   showSoundInfo();
 }
@@ -197,7 +230,7 @@ async function showSoundInfo() {
   const names = (kind) => devices.filter((d) => d.kind === kind).map((d) => d.label || "no name").join(", ") || "none";
   $("soundInfo").textContent = [
     `Mic in use: ${micName}`, `Mics found: ${names("audioinput")}`, `Outputs found: ${names("audiooutput")}`,
-    `Beep method: ${pausesMic() ? "pause mic" : "keep mic on"}`, `Sound mode: ${navigator.audioSession?.type || "not available"}`,
+    `Beep method: ${pausesMic() ? "pause mic" : "keep mic on"}`, `Last beep: ${lastBeep}`, `Sound mode: ${navigator.audioSession?.type || "not available"}`,
     `Rate: ${context?.sampleRate}`, `Browser: ${navigator.userAgent}`].join("\n");
 }
 
@@ -270,7 +303,7 @@ async function checkSound() {
     await openMic();
     lastSound = performance.now();
     showListening();
-  } catch (e) { failed(e.message); }
+  } catch (e) { failed(reasonOf(e)); }
   recovering = false;
 }
 
@@ -304,13 +337,13 @@ for (const id of ["sensitivity", "cooldown"]) {
 }
 $("mic").onchange = () => {
   pickedMic = $("mic").value;
-  if (running) openMic().catch((e) => failed(e.message));
+  if (running) openMic().catch((e) => failed(reasonOf(e)));
 };
 // Headset plugged in or pulled out: open the mic again so the phone uses the new one.
 navigator.mediaDevices?.addEventListener("devicechange", async () => {
   if (!running || recovering || idsOf(await listMics()) === knownMics) return;
   recovering = true;
-  try { await context.resume(); await openMic(); showListening(); } catch (e) { failed(e.message); }
+  try { await context.resume(); await openMic(); showListening(); } catch (e) { failed(reasonOf(e)); }
   recovering = false;
 });
 $("start").onclick = start;
@@ -352,8 +385,6 @@ $("clear").onclick = () => {
 // Links opened inside Messenger, Facebook and similar apps use a limited browser.
 $("inApp").hidden = !/FBAN|FBAV|FB_IAB|Messenger|Instagram|TikTok|Line\//i.test(navigator.userAgent);
 $("version").textContent = `Version ${VERSION}`;
-$("beepWay").value = localStorage.getItem("vehicle-alert-beep") || "auto";
-$("beepWay").onchange = () => localStorage.setItem("vehicle-alert-beep", $("beepWay").value);
 showLog();
 $("start").disabled = true;
 config = await (await fetch("config.json")).json();
