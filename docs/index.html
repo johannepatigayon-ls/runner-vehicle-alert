@@ -44,6 +44,13 @@
       <select id="cooldown"><option>2</option><option>4</option><option>6</option><option>10</option></select>
     </label>
     <label>Beep volume <input id="volume" type="range" min="0.1" max="1" step="0.1" value="0.6"></label>
+    <label>Beep method
+      <select id="beepWay">
+        <option value="auto">Auto</option>
+        <option value="pause">Pause mic, then beep (for headset)</option>
+        <option value="direct">Keep mic on while beeping</option>
+      </select>
+    </label>
     <label id="micRow" hidden>Microphone <select id="mic"></select></label>
     <button id="test" class="small">Test beep</button>
   </section>
@@ -54,6 +61,11 @@
     <button id="save" class="small">Save log (CSV)</button>
     <button id="clear" class="small">Delete log</button>
   </section>
+
+  <details class="card">
+    <summary>Sound info (screenshot this if something is wrong)</summary>
+    <pre id="soundInfo">Tap Start listening first.</pre>
+  </details>
 
   <details class="card">
     <summary>Privacy and credits</summary>
