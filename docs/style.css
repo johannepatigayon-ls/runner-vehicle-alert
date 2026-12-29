@@ -33,3 +33,5 @@ a { color: #8ab4ff; }
 meter { display: block; width: 100%; height: 18px; }
 #version { text-align: center; color: #888; font-size: 14px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+#methods button { margin-bottom: 8px; }
+#methods button[aria-pressed="true"] { outline: 3px solid #34c768; }

@@ -1,7 +1,8 @@
-import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js?v=6";
+import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js?v=7";
+import { atMost, ChosenOutput, Player, wait } from "./sound.js?v=7";
 import { AudioClassifier } from "./vendor/mediapipe-1.1.1/audio_bundle.mjs";
 
-const VERSION = "6";   // also change ?v= below, in index.html and in sw.js
+const VERSION = "7";   // also change ?v= below, in index.html and in sw.js
 const $ = (id) => document.getElementById(id);
 const MODEL_SIZE = 15600;   // YAMNet input: 0.975 seconds at 16000 Hz
 const LOG_KEY = "vehicle-alert-log";
@@ -12,7 +13,11 @@ let buffer = new Float32Array(0);
 let running = false, lastSound = 0, alertTimer, holdTimer;
 let recovering = false;   // true while the mic is being opened again
 let pickedMic = "", knownMics = "", micName = "";
-let headsetOut = false, lastBeep = "none yet";
+let headsetOut = null;    // the headset, if the phone lists one as an output
+let method = localStorage.getItem("vehicle-alert-method") || "short";   // how to reach the headset
+let chosen;               // used by method "stay"
+let steps = [], reopened = 0, micTurn = 0, alertUntil = 0;
+const player = new Player();
 let log = readLog();
 
 function readLog() {
@@ -26,91 +31,95 @@ function show(kind, state, detail) {
 }
 
 // ---- Sound out ----
-const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const isIPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const reasonOf = (e) => e.name === "NotAllowedError"
+  ? "Safari blocked the mic. Hold Stop, then start again and allow the mic." : e.message;
 
 // Tells the iPhone what we are doing: "playback" or "play-and-record".
 function setSession(type) {
   if (navigator.audioSession) navigator.audioSession.type = type;
 }
 
-async function beep(notes) {
-  if (!context || context.state !== "running") return;
-  let at = context.currentTime + 0.01;
-  for (const hz of notes) {
-    const tone = context.createOscillator(), gain = context.createGain();
-    tone.frequency.value = hz;
-    gain.gain.setValueAtTime(0, at);
-    gain.gain.linearRampToValueAtTime(Number($("volume").value), at + 0.01);
-    gain.gain.setValueAtTime(Number($("volume").value), at + 0.12);
-    gain.gain.linearRampToValueAtTime(0, at + 0.15);
-    tone.connect(gain).connect(context.destination);
-    tone.start(at);
-    tone.stop(at + 0.16);
-    at += 0.17;
-  }
-  await wait(notes.length * 170 + 60);
-}
-
 // While its own mic is open, an iPhone sends all sound to its speaker, even with a headset
 // plugged in (https://bugs.webkit.org/show_bug.cgi?id=337594). Closing the mic brings the
-// sound back to the headset. So we close the mic, beep, then open the mic again.
-const pausesMic = () => isIPhone && isPhoneMic(micName) && headsetOut;
+// sound back to the headset. The three ways to beep are:
+//   stay  = keep the mic on and choose the headset (no pause, but not every iPhone obeys)
+//   short = close the mic, beep in the headset, open the mic again
+//   long  = the same with more waiting, for slow adapters
+const headsetProblem = () => isIPhone && isPhoneMic(micName) && headsetOut !== null;
+const methodNow = () => !headsetProblem() ? "direct" : method === "stay" && !chosen ? "short" : method;
 
-async function outputs() {
-  const all = await navigator.mediaDevices.enumerateDevices();
-  return all.filter((d) => d.kind === "audiooutput");
-}
 const isPhoneSpeaker = (label) => /speaker|receiver/i.test(label);
+async function outputs() {
+  return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audiooutput");
+}
+async function outputNow() {
+  const all = await outputs();
+  return ((all.find((d) => d.deviceId === "default") || all[0])?.label || "").replace(/^Default - /, "");
+}
 
-// Waits until the iPhone says that sound no longer goes to its speaker.
+// Waits until the iPhone says that sound has left its speaker, and stays that way.
 async function leaveSpeaker() {
-  const began = performance.now();
-  let label = "";
   for (const type of ["playback", "auto"]) {
-    await context.suspend();
     setSession(type);
-    await context.resume();
-    for (let i = 0; i < 12; i++) {
+    player.silence();                     // the phone only moves a sound that is playing
+    for (let i = 0, good = 0; i < 15 && running; i++) {
       await wait(100);
-      const all = await outputs();
-      label = (all.find((d) => d.deviceId === "default") || all[0])?.label || "";
-      if (label && !isPhoneSpeaker(label)) {
-        await wait(100);
-        return `${label} after ${Math.round(performance.now() - began)} ms (${type})`;
-      }
-      if (!label && i > 5) return "not known";   // this phone does not tell us
+      const label = await outputNow();
+      if (!label && i > 10) return;       // this phone does not tell us
+      good = label && !isPhoneSpeaker(label) ? good + 1 : 0;
+      if (good === 3) return;
     }
   }
-  return `${label} (did not leave the speaker)`;
 }
 
-const reasonOf = (e) => e.name === "NotAllowedError"
-  ? "Safari blocked the mic. Hold Stop, then start again and allow the mic." : e.message;
+let queue = Promise.resolve();
+const playSound = (name) => (queue = queue.then(() => playNow(name)).catch(() => {}));
 
-async function soundBeep(notes) {
-  if (!running || recovering) return beep(notes);
-  if (!pausesMic()) { lastBeep = "mic stayed on"; return beep(notes); }
+async function playNow(name) {
+  const began = performance.now();
+  const step = (text) => steps.push(`${Math.round(performance.now() - began)} ms ${text}`);
+  const volume = Number($("volume").value), way = methodNow();
+  steps = [`${name}, method ${way}`];
+  // A warning means the mic is broken, so it always goes the safe way, with the mic closed.
+  if (!running || way === "direct" || (way === "stay" && name !== "warning")) {
+    await (running && way === "stay" ? chosen : player).play(name, volume);
+    step(`beep ended on ${await outputNow() || "unknown"}`);
+    return showSoundInfo();
+  }
   recovering = true;
+  const extra = way === "long" ? 1000 : 0;
+  let problem;
   try {
     closeMic();
-    lastBeep = await leaveSpeaker();
-    if (running) await beep(notes);
-    if (running) await openMic();
-    lastSound = performance.now();
-  } catch (e) {
-    failed(reasonOf(e));
-  }
+    await atMost(500, context.suspend());
+    step("mic off");
+    await leaveSpeaker();
+    await wait(extra);
+    step(`sound on ${await outputNow() || "unknown"}`);
+    if (running) await player.play(name, volume);
+    step(`beep ended on ${await outputNow() || "unknown"}`);
+    await wait(350 + extra);              // the last note must leave the headset before the mic opens
+    player.stop();
+    if (running && name !== "warning") {
+      await Promise.race([listenAgain(), wait(9000).then(() => { throw new Error("The mic did not come back."); })]);
+      step("mic on, sound is coming in");
+    }
+  } catch (e) { problem = e; step(`problem: ${e.message}`); }
+  if (name === "warning") lastSound = 0;  // checkSound opens the mic again
   if (!running) { closeMic(); setSession("auto"); }   // Stop was pressed during the beep
   recovering = false;
+  if (problem) failed(reasonOf(problem));
+  else if (running && name !== "warning" && performance.now() >= alertUntil) showListening();
+  showSoundInfo();
 }
-const vehicleBeep = () => soundBeep([1000, 1500, 1000]);
-const stoppedBeep = () => beep([500, 350, 250]);   // low tones = not listening
+const vehicleBeep = () => playSound("vehicle");
 
 // ---- Detection ----
 function onSound(piece) {
-  if (!running) return;
-  lastSound = performance.now();
+  // An interrupted iPhone mic sends pure zeros. That does not count as sound.
+  if (loudnessOf(piece) > 0) lastSound = performance.now();
+  if (!running || recovering) return;
   $("level").value = Math.min(1, Math.sqrt(loudnessOf(piece) * 4));
   const joined = new Float32Array(buffer.length + piece.length);
   joined.set(buffer);
@@ -132,7 +141,12 @@ function onAlert({ name, score }) {
   vehicleBeep();
   show("alert", "VEHICLE NEARBY", `${name} (${score.toFixed(2)})`);
   clearTimeout(alertTimer);
-  alertTimer = setTimeout(() => running && showListening(), 2000);
+  alertUntil = performance.now() + 2000;
+  alertTimer = setTimeout(() => {
+    if (!running) return;
+    if (recovering) show("off", "MIC PAUSED", "Turning the mic back on...");
+    else showListening();
+  }, 2000);
   log.push({ time: new Date().toISOString(), class: name, score: Number(score.toFixed(3)), mic: micName });
   log = log.slice(-2000);
   localStorage.setItem(LOG_KEY, JSON.stringify(log));
@@ -175,16 +189,48 @@ function closeMic() {
   buffer = new Float32Array(0);
 }
 
+async function newContext() {
+  chosen?.stop();
+  chosen = undefined;
+  if (context && context.state !== "closed") await atMost(1000, context.close());
+  context = new AudioContext();
+  await atMost(1000, context.resume());
+  await context.audioWorklet.addModule(`mic-worklet.js?v=${VERSION}`);
+}
+
+// Opens the mic and makes sure that sound really comes in. If the iPhone interrupted
+// the sound system, it starts over with a new one.
+async function listenAgain() {
+  for (let attempt = 0; attempt < 3 && running; attempt++) {
+    if (attempt) { reopened++; await newContext(); }
+    await openMic();
+    await atMost(1000, context.resume());
+    lastSound = 0;
+    for (let i = 0; i < 30; i++) {
+      if (lastSound) return;
+      await wait(50);
+    }
+  }
+  if (running) throw new Error("No sound from the mic. Trying again...");
+}
+
 async function openMic() {
   closeMic();
   setSession("play-and-record");
+  const turn = ++micTurn;
+  let next;
   try {
-    stream = await askForMic(pickedMic);
+    next = await askForMic(pickedMic);
   } catch (e) {
     if (!pickedMic || e.name === "NotAllowedError") throw e;
     pickedMic = "";                       // the picked mic was unplugged
-    stream = await askForMic("");
+    next = await askForMic("");
   }
+  if (turn !== micTurn || !running) {     // too late: Stop was pressed, or a newer try took over
+    next.getTracks().forEach((t) => t.stop());
+    throw new Error("The mic was not needed anymore.");
+  }
+  stream = next;
   let mics = await listMics();
   const headset = !pickedMic && headsetToUse(mics, stream.getAudioTracks()[0].label);
   if (headset) {
@@ -207,7 +253,8 @@ async function openMic() {
   $("micRow").hidden = mics.length < 2;
   micName = track.label || "Unknown mic";
   const outs = await outputs();
-  headsetOut = !outs.length || outs.some((d) => d.deviceId !== "default" && !isPhoneSpeaker(d.label));
+  // If the phone lists no outputs, act as if there is a headset.
+  headsetOut = outs.length ? outs.find((d) => d.deviceId !== "default" && !isPhoneSpeaker(d.label)) || null : {};
   showMic(mics);
 }
 
@@ -217,20 +264,21 @@ function showMic(mics) {
   $("micTitle").textContent = phone ? "USING IPHONE MIC" : "USING HEADSET OR OTHER MIC";
   $("micName").textContent = phone && mics.length < 2
     ? `${micName}. ${
-      !headsetOut ? "No headset found, so the beep uses the speaker."
-      : lastBeep.includes("did not leave") ? "The last beep was still on the speaker."
-      : "The mic pauses so the beep can go to your headset."}` : micName;
+      headsetOut ? "The beep goes to your headset." : "No headset found, so the beep uses the speaker."}` : micName;
   $("micNow").hidden = false;
+  $("methods").hidden = !headsetProblem();
   showSoundInfo();
 }
 
 // Helps to find sound problems from a screenshot.
 async function showSoundInfo() {
+  for (const b of $("methods").querySelectorAll("button")) b.setAttribute("aria-pressed", b.value === methodNow());
   const devices = await navigator.mediaDevices.enumerateDevices();
   const names = (kind) => devices.filter((d) => d.kind === kind).map((d) => d.label || "no name").join(", ") || "none";
   $("soundInfo").textContent = [
     `Mic in use: ${micName}`, `Mics found: ${names("audioinput")}`, `Outputs found: ${names("audiooutput")}`,
-    `Beep method: ${pausesMic() ? "pause mic" : "keep mic on"}`, `Last beep: ${lastBeep}`, `Sound mode: ${navigator.audioSession?.type || "not available"}`,
+    `Version: ${VERSION}`, `Beep method: ${methodNow()} (picked: ${method})`, `Last sound: ${steps.join("; ") || "none yet"}`,
+    `Mic restarts: ${reopened}`, `Sound mode: ${navigator.audioSession?.type || "not available"}, ${context?.state}`,
     `Rate: ${context?.sampleRate}`, `Browser: ${navigator.userAgent}`].join("\n");
 }
 
@@ -245,18 +293,19 @@ async function keepScreenOn() {
 
 async function start() {
   $("start").disabled = true;
+  player.silence();                       // must be first, while the tap still counts
   show("off", "STARTING", "Loading the sound model...");
   try {
-    if (context && context.state !== "closed") await context.close();   // left over from Test beep
-    context = new AudioContext();
-    await context.resume();
-    await context.audioWorklet.addModule(`mic-worklet.js?v=${VERSION}`);
+    await atMost(1000, queue);            // let an old beep finish first
+    player.silence();
+    await newContext();
     if (!classifier) await loadModel();
     logic = new AlertLogic(config, settings());
-    await openMic();
+    running = recovering = true;          // no alerts yet
+    await listenAgain();
+    if (method === "stay" && headsetProblem()) await chooseHeadset().catch(() => {});
+    recovering = false;
     await keepScreenOn();
-    lastSound = performance.now();
-    running = true;
     watchdog = setInterval(checkSound, 1000);
     showListening();
     vehicleBeep();
@@ -269,8 +318,20 @@ async function start() {
   $("start").disabled = false;
 }
 
+// Sends sound to the headset while the mic stays on. Safari allows this only after a tap.
+async function chooseHeadset() {
+  const next = chosen || new ChosenOutput(context);
+  chosen = undefined;                     // if this fails, method "short" is used
+  try { await next.use(headsetOut.deviceId); } catch (e) { next.stop(); throw e; }
+  chosen = next;
+}
+
 async function stop() {
-  running = false;
+  running = recovering = false;
+  micTurn++;
+  player.stop();
+  chosen?.stop();
+  chosen = undefined;
   clearInterval(watchdog);
   clearTimeout(alertTimer);
   closeMic();
@@ -289,29 +350,25 @@ async function stop() {
 function failed(reason) {
   if (!running) return;
   clearTimeout(alertTimer);
-  stoppedBeep();
+  playSound("warning");
   show("error", "NOT LISTENING", reason);
 }
 
 async function checkSound() {
-  if (performance.now() - lastSound < 2500 || recovering) return;
-  failed("No sound from the mic. Trying again...");
-  if (document.hidden) return;
+  if (performance.now() - lastSound < 2500 || recovering || document.hidden) return;
   recovering = true;
-  try {
-    await context.resume();
-    await openMic();
-    lastSound = performance.now();
-    showListening();
-  } catch (e) { failed(reasonOf(e)); }
+  let problem;
+  show("off", "RECONNECTING", "No sound from the mic. Trying again...");
+  try { await listenAgain(); } catch (e) { problem = e; }
   recovering = false;
+  if (problem) failed(reasonOf(problem)); else if (running) showListening();
 }
 
 document.addEventListener("visibilitychange", async () => {
   if (!running) return;
   if (document.hidden) return failed("Come back to this page to keep listening.");
   await keepScreenOn();
-  await context.resume();
+  await atMost(1000, context.resume());
   if (performance.now() - lastSound < 2500) showListening();   // if not, checkSound repairs it
 });
 
@@ -337,21 +394,41 @@ for (const id of ["sensitivity", "cooldown"]) {
 }
 $("mic").onchange = () => {
   pickedMic = $("mic").value;
-  if (running) openMic().catch((e) => failed(reasonOf(e)));
+  if (running && !recovering) listenAgain().catch((e) => failed(reasonOf(e)));
 };
 // Headset plugged in or pulled out: open the mic again so the phone uses the new one.
 navigator.mediaDevices?.addEventListener("devicechange", async () => {
   if (!running || recovering || idsOf(await listMics()) === knownMics) return;
   recovering = true;
-  try { await context.resume(); await openMic(); showListening(); } catch (e) { failed(reasonOf(e)); }
+  let problem;
+  try { await listenAgain(); } catch (e) { problem = e; }
   recovering = false;
+  if (problem) failed(reasonOf(problem)); else if (running) showListening();
 });
 $("start").onclick = start;
-$("test").onclick = async () => {
-  if (!context || context.state === "closed") context = new AudioContext();
-  await context.resume();
+$("test").onclick = () => {
+  if (recovering) return;
+  if (!running) player.silence();
   vehicleBeep();
 };
+// Headset sound test: each button picks a method, then beeps with it.
+for (const b of $("methods").querySelectorAll("button")) {
+  b.onclick = async () => {
+    if (!running) return;
+    if (recovering) { $("methodNote").textContent = "The mic is paused now. Wait for LISTENING, then tap again."; return; }
+    method = b.value;
+    localStorage.setItem("vehicle-alert-method", method);
+    $("methodNote").textContent = "";
+    if (method === "stay") {
+      try { await chooseHeadset(); }
+      catch (e) { $("methodNote").textContent = `This iPhone did not allow A (${e.name}). Try B.`; return showSoundInfo(); }
+    }
+    await vehicleBeep();
+    if (method === "stay" && isPhoneSpeaker(await outputNow())) {
+      $("methodNote").textContent = "Your iPhone says A is still on the speaker. If you heard it there, tap B.";
+    }
+  };
+}
 
 // Hold for one second, so sweat or an armband does not stop it by accident.
 const endHold = () => { clearTimeout(holdTimer); $("stop").classList.remove("holding"); };

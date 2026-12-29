@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <!-- Privacy lock: the browser blocks this page from contacting any other website. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <title>Vehicle Alert</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <main>
@@ -29,6 +29,14 @@
 
   <button id="start" disabled>Start listening</button>
   <button id="stop" hidden>Hold to stop</button>
+  <section id="methods" class="card" hidden>
+    <h2>Headset sound test</h2>
+    <p>Tap A. If the whole beep is in your headset, stop there. If not, tap B, then C. The app remembers the last one you tapped.</p>
+    <button value="stay" class="small">A: Mic stays on (best)</button>
+    <button value="short" class="small">B: Short mic pause</button>
+    <button value="long" class="small">C: Long mic pause</button>
+    <p id="methodNote" role="status"></p>
+  </section>
   <p id="why">After you tap Start, your phone asks for the microphone. It is used only to listen for vehicle sounds. The sound stays on this phone. It is never saved or sent.</p>
   <p id="screen" hidden>Keep this page open and the screen on. Listening stops if you lock the phone or switch apps.</p>
 
@@ -68,6 +76,6 @@
   </details>
   <p id="version"></p>
 </main>
-<script type="module" src="app.js?v=6"></script>
+<script type="module" src="app.js?v=7"></script>
 </body>
 </html>
