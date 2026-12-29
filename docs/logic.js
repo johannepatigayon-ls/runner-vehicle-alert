@@ -75,3 +75,13 @@ export function resample(input, fromRate, size, toRate = 16000) {
   }
   return out;
 }
+
+// Names the iPhone gives to its own microphone.
+export const isPhoneMic = (label) => /iphone|ipad|built-?in/i.test(label);
+
+// Returns the headset mic to switch to, or null when the current mic is already fine.
+// Safari often starts with the iPhone mic, and that also sends the beep to the speaker.
+export function headsetToUse(mics, currentLabel) {
+  if (!isPhoneMic(currentLabel)) return null;
+  return mics.find((d) => d.label && !isPhoneMic(d.label)) || null;
+}
