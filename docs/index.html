@@ -14,6 +14,8 @@
   <h1>Vehicle Alert</h1>
   <p class="warn">Extra warning only. It can miss vehicles and give false alerts. Always look around and follow traffic and race rules.</p>
 
+  <p id="inApp" class="notice" hidden>You opened this inside another app. Please open it in Safari: tap the menu (three dots), then choose the option to open in your browser. Or copy the link and paste it in Safari.</p>
+
   <section id="status" class="off" aria-live="assertive">
     <div id="state">OFF</div>
     <div id="detail">Not listening</div>
@@ -22,6 +24,7 @@
   <button id="start">Start listening</button>
   <button id="stop" hidden>Hold to stop</button>
   <p id="why">After you tap Start, your phone asks for the microphone. It is used only to listen for vehicle sounds. The sound stays on this phone. It is never saved or sent.</p>
+  <p id="micNow" hidden></p>
   <p id="screen" hidden>Keep this page open and the screen on. Listening stops if you lock the phone or switch apps.</p>
 
   <section class="card">
@@ -51,8 +54,9 @@
     <summary>Privacy and credits</summary>
     <p>All detection runs on this phone. No sound is saved or sent. The log has only the time, sound class and score. It stays in this browser until you delete it. There are no accounts, ads, analytics or location.</p>
     <p>The website host can see normal visit details, such as your IP address, when the page loads.</p>
-    <p>Uses YAMNet and MediaPipe by Google, Apache License 2.0 (<a href="vendor/LICENSE.txt">license</a>, <a href="vendor/NOTICE.txt">notices</a>). YAMNet was trained on AudioSet (dataset CC BY 4.0, ontology CC BY-SA 4.0).</p>
+    <p>Uses YAMNet and MediaPipe by Google, Apache License 2.0 (<a href="vendor/mediapipe-1.1.1/LICENSE.txt">license</a>). YAMNet was trained on AudioSet (dataset CC BY 4.0, ontology CC BY-SA 4.0).</p>
   </details>
+  <p id="version"></p>
 </main>
 <script type="module" src="app.js"></script>
 </body>

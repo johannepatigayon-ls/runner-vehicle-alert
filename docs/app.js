@@ -1,6 +1,7 @@
 import { AlertLogic, boost, loudnessOf, resample } from "./logic.js";
-import { AudioClassifier } from "./vendor/audio_bundle.mjs";
+import { AudioClassifier } from "./vendor/mediapipe-1.1.1/audio_bundle.mjs";
 
+const VERSION = "2";
 const $ = (id) => document.getElementById(id);
 const MODEL_SIZE = 15600;   // YAMNet input: 0.975 seconds at 16000 Hz
 const LOG_KEY = "vehicle-alert-log";
@@ -9,6 +10,7 @@ let config, classifier, logic;
 let context, stream, wakeLock, watchdog;
 let buffer = new Float32Array(0);
 let running = false, lastSound = 0, alertTimer, holdTimer;
+let pickedMic = "", knownMics = "";
 let log = readLog();
 
 function readLog() {
@@ -76,32 +78,48 @@ const showListening = () => show("on", "LISTENING", "Extra warning only. Look ar
 
 // ---- Start and stop ----
 async function loadModel() {
-  const base = new URL("./vendor/wasm/", location.href).href;
+  const base = new URL("./vendor/mediapipe-1.1.1/", location.href).href;
   classifier = await AudioClassifier.createFromOptions(
     { wasmLoaderPath: base + "audio_wasm_internal.js", wasmBinaryPath: base + "audio_wasm_internal.wasm" },
     { baseOptions: { modelAssetPath: "models/yamnet.tflite" }, maxResults: -1 });
 }
 
-async function openMic() {
-  stream?.getTracks().forEach((t) => t.stop());
-  const chosen = $("mic").value;
-  stream = await navigator.mediaDevices.getUserMedia({
+function askForMic(deviceId) {
+  return navigator.mediaDevices.getUserMedia({
     audio: {
       // These phone filters are made for calls and would remove traffic sounds.
       echoCancellation: false, noiseSuppression: false, autoGainControl: false,
-      ...(chosen && { deviceId: { exact: chosen } }),
+      ...(deviceId && { deviceId: { exact: deviceId } }),
     },
   });
+}
+
+const listMics = async () =>
+  (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput");
+const idsOf = (mics) => mics.map((d) => d.deviceId).sort().join();
+
+async function openMic() {
+  stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+  try {
+    stream = await askForMic(pickedMic);
+  } catch (e) {
+    if (!pickedMic || e.name === "NotAllowedError") throw e;
+    pickedMic = "";                       // the picked mic was unplugged
+    stream = await askForMic("");
+  }
   const track = stream.getAudioTracks()[0];
   track.onended = () => failed("The microphone stopped.");
   const tap = new AudioWorkletNode(context, "mic-tap", { channelCount: 1, channelCountMode: "explicit" });
   tap.port.onmessage = (e) => onSound(e.data);
   context.createMediaStreamSource(stream).connect(tap).connect(context.destination);  // tap is silent
   buffer = new Float32Array(0);
-  const mics = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput");
+  const mics = await listMics();
+  knownMics = idsOf(mics);
   const current = track.getSettings().deviceId;
   $("mic").replaceChildren(...mics.map((d, i) => new Option(d.label || `Microphone ${i + 1}`, d.deviceId, false, d.deviceId === current)));
   $("micRow").hidden = mics.length < 2;
+  $("micNow").textContent = `Microphone in use: ${track.label || "unknown"}`;
+  $("micNow").hidden = false;
 }
 
 async function keepScreenOn() {
@@ -118,6 +136,7 @@ async function start() {
   show("off", "STARTING", "Loading the sound model...");
   try {
     if (navigator.audioSession) navigator.audioSession.type = "play-and-record";
+    if (context && context.state !== "closed") await context.close();   // left over from Test beep
     context = new AudioContext();
     await context.resume();
     await context.audioWorklet.addModule("mic-worklet.js");
@@ -147,6 +166,8 @@ async function stop() {
   await wakeLock?.release().catch(() => {});
   if (context && context.state !== "closed") await context.close();
   stream = wakeLock = undefined;
+  if (navigator.audioSession) navigator.audioSession.type = "auto";
+  $("micNow").hidden = $("micRow").hidden = true;
   buffer = new Float32Array(0);
   $("start").hidden = $("why").hidden = false;
   $("stop").hidden = $("screen").hidden = true;
@@ -204,10 +225,21 @@ function showLog() {
 for (const id of ["sensitivity", "cooldown"]) {
   $(id).onchange = () => { if (logic) logic.change(settings()); };
 }
-$("mic").onchange = () => running && openMic().catch((e) => failed(e.message));
+$("mic").onchange = () => {
+  pickedMic = $("mic").value;
+  if (running) openMic().catch((e) => failed(e.message));
+};
+// Headset plugged in or pulled out: open the mic again so the phone uses the new one.
+navigator.mediaDevices?.addEventListener("devicechange", async () => {
+  if (!running || recovering || idsOf(await listMics()) === knownMics) return;
+  recovering = true;
+  try { await context.resume(); await openMic(); showListening(); } catch (e) { failed(e.message); }
+  recovering = false;
+});
 $("start").onclick = start;
 $("test").onclick = async () => {
-  if (!running) { context = new AudioContext(); await context.resume(); }
+  if (!context || context.state === "closed") context = new AudioContext();
+  await context.resume();
   vehicleBeep();
 };
 
@@ -234,6 +266,9 @@ $("clear").onclick = () => {
   showLog();
 };
 
+// Links opened inside Messenger, Facebook and similar apps use a limited browser.
+$("inApp").hidden = !/FBAN|FBAV|FB_IAB|Messenger|Instagram|TikTok|Line\//i.test(navigator.userAgent);
+$("version").textContent = `Version ${VERSION}`;
 showLog();
 $("start").disabled = true;
 config = await (await fetch("config.json")).json();
