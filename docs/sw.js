@@ -1,7 +1,10 @@
 // Keeps a copy of the page on the phone, so it still opens with weak signal.
 // It uses the newest version when online.
-const CACHE = "vehicle-alert-5";
-const FILES = ["./", "style.css", "app.js", "logic.js", "mic-worklet.js", "config.json",
+const VERSION = "6";
+const CACHE = `vehicle-alert-${VERSION}`;
+// ?v= makes sure that files from two different versions are never mixed.
+const FILES = [new Request("./", { cache: "reload" }),
+  ...["style.css", "app.js", "logic.js", "mic-worklet.js", "config.json"].map((f) => `${f}?v=${VERSION}`),
   "models/yamnet.tflite", "vendor/mediapipe-1.1.1/audio_bundle.mjs",
   "vendor/mediapipe-1.1.1/audio_wasm_internal.js", "vendor/mediapipe-1.1.1/audio_wasm_internal.wasm"];
 
@@ -19,5 +22,5 @@ self.addEventListener("fetch", (e) => {
     fetch(e.request).then((r) => {
       if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
       return r;
-    }).catch(() => caches.match(e.request, { ignoreSearch: true })));
+    }).catch(() => caches.match(e.request)));
 });

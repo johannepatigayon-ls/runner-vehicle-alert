@@ -7,7 +7,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <title>Vehicle Alert</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <main>
@@ -17,8 +17,8 @@
   <p id="inApp" class="notice" hidden>You opened this inside another app. Please open it in Safari: tap the menu (three dots), then choose the option to open in your browser. Or copy the link and paste it in Safari.</p>
 
   <section id="status" class="off" aria-live="assertive">
-    <div id="state">OFF</div>
-    <div id="detail">Not listening</div>
+    <div id="state">LOADING</div>
+    <div id="detail">If this stays, reload the page.</div>
   </section>
 
   <section id="micNow" hidden>
@@ -27,7 +27,7 @@
     <label>Sound going in <meter id="level" min="0" max="1"></meter></label>
   </section>
 
-  <button id="start">Start listening</button>
+  <button id="start" disabled>Start listening</button>
   <button id="stop" hidden>Hold to stop</button>
   <p id="why">After you tap Start, your phone asks for the microphone. It is used only to listen for vehicle sounds. The sound stays on this phone. It is never saved or sent.</p>
   <p id="screen" hidden>Keep this page open and the screen on. Listening stops if you lock the phone or switch apps.</p>
@@ -68,6 +68,6 @@
   </details>
   <p id="version"></p>
 </main>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=6"></script>
 </body>
 </html>

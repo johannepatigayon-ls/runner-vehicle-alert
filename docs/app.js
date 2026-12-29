@@ -1,7 +1,7 @@
-import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js";
+import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js?v=6";
 import { AudioClassifier } from "./vendor/mediapipe-1.1.1/audio_bundle.mjs";
 
-const VERSION = "5";
+const VERSION = "6";   // also change ?v= below, in index.html and in sw.js
 const $ = (id) => document.getElementById(id);
 const MODEL_SIZE = 15600;   // YAMNet input: 0.975 seconds at 16000 Hz
 const LOG_KEY = "vehicle-alert-log";
@@ -250,7 +250,7 @@ async function start() {
     if (context && context.state !== "closed") await context.close();   // left over from Test beep
     context = new AudioContext();
     await context.resume();
-    await context.audioWorklet.addModule("mic-worklet.js");
+    await context.audioWorklet.addModule(`mic-worklet.js?v=${VERSION}`);
     if (!classifier) await loadModel();
     logic = new AlertLogic(config, settings());
     await openMic();
@@ -386,8 +386,12 @@ $("clear").onclick = () => {
 $("inApp").hidden = !/FBAN|FBAV|FB_IAB|Messenger|Instagram|TikTok|Line\//i.test(navigator.userAgent);
 $("version").textContent = `Version ${VERSION}`;
 showLog();
-$("start").disabled = true;
-config = await (await fetch("config.json")).json();
-$("cooldown").value = String(config.cooldown_seconds);
-$("start").disabled = false;
+try {
+  config = await (await fetch(`config.json?v=${VERSION}`)).json();
+  $("cooldown").value = String(config.cooldown_seconds);
+  show("off", "OFF", "Not listening");
+  $("start").disabled = false;            // the button is off until everything is ready
+} catch {
+  show("error", "NOT READY", "The page did not load fully. Check your internet and reload.");
+}
 navigator.serviceWorker?.register("sw.js").catch(() => {});
