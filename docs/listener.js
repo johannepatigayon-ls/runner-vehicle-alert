@@ -1,9 +1,9 @@
 // Listens to the mic, finds vehicles and beeps. It knows nothing about the screens.
-import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js?v=9";
-import { atMost, ChosenOutput, Player, wait } from "./sound.js?v=9";
+import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js?v=10";
+import { atMost, ChosenOutput, Player, wait } from "./sound.js?v=10";
 import { AudioClassifier } from "./vendor/mediapipe-1.1.1/audio_bundle.mjs";
 
-export const VERSION = "9";   // also change ?v= above, in app.js, in index.html and in sw.js
+export const VERSION = "10";   // also change ?v= above, in app.js, in index.html and in sw.js
 const MODEL_SIZE = 15600;     // YAMNet input: 0.975 seconds at 16000 Hz
 const PAUSED_GAP = 4;         // with a mic pause, beeps cannot come faster than this (seconds)
 
@@ -26,6 +26,9 @@ export async function setUp(getSettings) {
   settings = getSettings;
   config = await (await fetch(`config.json?v=${VERSION}`)).json();
 }
+
+// Read only, for the settings screen.
+export const thresholdNow = () => limits().threshold;
 
 const show = (kind, title, detail) => on.state({ kind, title, detail });
 const showListening = () => show("on", "Listening", "Extra warning only. Look around.");

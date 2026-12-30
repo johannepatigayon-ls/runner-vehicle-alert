@@ -1,6 +1,7 @@
-// The screens: accounts, sound check, run, history and settings.
-import * as ear from "./listener.js?v=9";
-import * as store from "./store.js?v=9";
+// The screens: sound check, run, history, settings and privacy.
+import * as ear from "./listener.js?v=10";
+import * as store from "./store.js?v=10";
+import * as art from "./art.js?v=10";
 
 const $ = (id) => document.getElementById(id);
 const all = (selector, inside = document) => [...inside.querySelectorAll(selector)];
@@ -9,20 +10,18 @@ const make = (tag, props = {}, ...children) => {
   el.append(...children);
   return el;
 };
-const settings = () => store.me()?.settings || store.FIRST_SETTINGS;
+const settings = () => store.me().settings;
 
 let screen = "", run = null, ticker, lastTick = 0, lastSave = 0, shownRun = null;
 
 // ---- Moving between screens ----
-const TABS = ["home", "history", "settings"], OPEN_TO_ALL = ["welcome", "signup", "login", "privacy"];
+const TABS = ["home", "history", "settings", "privacy"], OPEN_TO_ALL = ["privacy", "licenses"];
+const SCREENS = all("[data-screen]").map((s) => s.dataset.screen);
 
 function allowed(name) {
-  const account = store.me();
   if (run) return "run";
-  if (!account) return OPEN_TO_ALL.includes(name) ? name : store.accounts().length ? "login" : "welcome";
-  if (!account.safetyOk) return "safety";
-  if (["", "welcome", "login", "run", "safety", "loading"].includes(name)) return "home";
-  return name === "signup" && account.hash ? "settings" : name;
+  if (!store.me().safetyOk) return OPEN_TO_ALL.includes(name) ? name : "safety";
+  return !SCREENS.includes(name) || ["run", "safety", "loading"].includes(name) ? "home" : name;
 }
 
 function go(name) {
@@ -37,11 +36,13 @@ function showScreen() {
   if (screen === "check" && name !== "check") leaveCheck();
   screen = name;
   for (const s of all("[data-screen]")) s.hidden = s.dataset.screen !== name;
-  $("tabs").hidden = !TABS.includes(name);
+  $("tabs").hidden = !TABS.includes(name) || !store.me().safetyOk;
   for (const a of all("#tabs a")) a.setAttribute("aria-current", a.hash === `#${name}` ? "page" : "false");
   document.body.classList.toggle("running", name === "run");
-  ({ login: drawLogin, signup: drawSignup, check: drawCheck, home: drawHome, history: drawHistory,
-    settings: drawSettings, summary: () => drawSummary(id), info: drawInfo, privacy: drawPrivacy })[name]?.();
+  if (name === "run") art.startWave($("wave")); else art.stopWave();
+  ({ check: drawCheck, home: drawHome, history: drawHistory, settings: drawSettings,
+    summary: () => drawSummary(id), info: drawInfo, privacy: drawPrivacy, licenses: drawPrivacy })[name]?.();
+  setTheme();
   if (old !== name) {
     scrollTo(0, 0);
     document.querySelector(`[data-screen="${name}"] h1`)?.focus({ preventScroll: true });
@@ -72,68 +73,26 @@ const clock = (seconds) => {
 const secondsOf = (r) => (Date.parse(r.end) - Date.parse(r.start)) / 1000;
 const dayOf = (time) => new Date(time).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const countOf = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const describe = (r) => `${r.old ? "Tests before accounts" : clock(secondsOf(r))}, ${countOf(r.alerts.length, "alert")}`;
+const describe = (r) => `${r.old ? "First tests" : clock(secondsOf(r))}, ${countOf(r.alerts.length, "alert")}`;
 
-// ---- Accounts ----
-async function withButton(form, work) {   // no double taps while the passcode is checked
-  const button = form.querySelector("button.button");
-  button.disabled = true;
-  try { await work(); } finally { button.disabled = false; }
-}
-
-function drawSignup() {
-  $("signupProblem").textContent = "";
-  document.querySelector('[data-screen="signup"] .back').href = store.me() ? "#settings" : "#welcome";
-}
-$("signupForm").onsubmit = (e) => {
-  e.preventDefault();
-  withButton(e.target, async () => {
-    const problem = store.checkNew($("newName").value, $("newPass").value);
-    $("signupProblem").textContent = problem;
-    if (problem) return;
-    await store.signUp($("newName").value, $("newPass").value);
-    e.target.reset();
-    go(store.me().safetyOk ? "settings" : "safety");
-  });
+const today = () => {
+  const day = new Date().toDateString();
+  return store.me().runs.reduce((sum, r) => sum + r.alerts.filter((a) => new Date(a.time).toDateString() === day).length, 0);
 };
 
-function drawLogin() {
-  const people = store.accounts();
-  $("loginForm").hidden = $("forgot").hidden = !people.length;
-  $("loginProblem").textContent = $("pass").value = "";
-  $("names").replaceChildren(...people.map((a, i) =>
-    make("label", { className: "row pick" }, make("input", { type: "radio", name: "who", value: a.id, checked: i === 0 }), a.name)));
-  document.querySelector("#noAccounts")?.remove();
-  if (!people.length) {
-    $("loginForm").before(make("div", { id: "noAccounts" },
-      make("p", { textContent: "There is no account on this phone yet. Accounts are saved on the phone where they were made." }),
-      make("a", { className: "button", href: "#signup", textContent: "Create account" })));
-  }
-}
-const picked = () => document.querySelector("[name=who]:checked")?.value;
-$("loginForm").onsubmit = (e) => {
-  e.preventDefault();
-  withButton(e.target, async () => {
-    const problem = await store.logIn(picked(), $("pass").value);
-    $("loginProblem").textContent = problem;
-    $("pass").value = "";
-    if (problem) $("pass").focus(); else go("home");
-  });
-};
-$("forgot").onclick = async () => {
-  const account = store.accounts().find((a) => a.id === picked());
-  if (await ask("Forgot your passcode?",
-    `It cannot be reset, because it is saved only on this phone in a scrambled form. You can delete the account "${account.name}" with its ${countOf(account.runs.length, "run")}, then make a new one.`,
-    "Delete this account")) { store.deleteAccount(account.id); showScreen(); }
-};
-$("guest").onclick = () => { store.useAsGuest(); go("home"); };
-$("logout").onclick = () => { store.logOut(); go(store.accounts().length ? "login" : "welcome"); };
+// ---- First visit and data ----
 $("erase").onclick = async () => {
-  if (await ask("Delete all your data?", `This deletes your account, settings and ${countOf(store.me().runs.length, "run")} from this phone. You cannot undo this.`, "Delete my data")) {
-    store.deleteAccount(store.me().id);
-    go("welcome");
+  if (await ask("Delete all your data?", `This deletes your settings and ${countOf(store.me().runs.length, "run")} from this phone. You cannot undo this.`, "Delete my data")) {
+    store.eraseAll();
+    go("safety");
   }
 };
+function drawPrivacy() {
+  const first = !store.me().safetyOk;
+  $("privacyBack").hidden = $("erase").hidden = false;
+  if (first) $("erase").hidden = true; else $("privacyBack").hidden = true;
+  $("licensesBack").href = first ? "#privacy" : "#settings";
+}
 $("safetyOk").onclick = () => {
   const account = store.me();
   account.safetyOk = new Date().toISOString();
@@ -163,6 +122,7 @@ function drawCheck() {
   $("micOn").disabled = false;
   $("micOn").textContent = "Turn on the mic";
   $("checkProblem")?.remove();
+  drawSeconds();
   step(1);
 }
 $("micOn").onclick = async () => {
@@ -235,32 +195,73 @@ $("beepAnswers").addEventListener("click", async (e) => {
 });
 
 // ---- Home ----
-function drawHome() {
-  const account = store.me(), last = account.runs.at(-1);
-  $("hello").textContent = account.name ? `Ready, ${account.name}?` : "Ready to run?";
-  $("checkedWhen").textContent = account.checked ? `Passed ${dayOf(account.checked)}. Do it again before each run.` : "Not done yet. Do this before your run.";
-  $("checkRow").classList.toggle("todo", !account.checked);
-  $("lastRun").hidden = !last;
-  if (last) {
-    $("lastRun").href = `#summary/${last.id}`;
-    $("lastRun").querySelector("small").textContent = `${dayOf(last.start)}: ${describe(last)}`;
-  }
+function drawHome() { $("startProblem").textContent ||= ""; drawBadge(); }
+
+// Says only what the phone really tells us. A tap opens the sound check.
+async function drawBadge() {
+  const mic = await navigator.permissions?.query({ name: "microphone" }).then((p) => p.state, () => "") || "";
+  const outs = (await navigator.mediaDevices?.enumerateDevices().catch(() => []) || [])
+    .filter((d) => d.kind === "audiooutput" && d.label && !["default", "communications"].includes(d.deviceId));
+  const onPhone = /iPhone|iPad|Android/.test(navigator.userAgent);
+  const headset = outs.some((d) => onPhone ? !/speaker|receiver|earpiece/i.test(d.label) : /head|ear|buds|airpods/i.test(d.label));
+  const fresh = Date.now() - Date.parse(store.me().checked || 0) < 12 * 3600 * 1000;
+  const [text, good] = mic === "denied" ? ["Mic is blocked. Tap for help", false]
+    : headset ? [`Headset connected${mic === "granted" ? " \u2022 Mic ready" : ""}`, true]
+    : outs.length && onPhone ? ["No headset found. Plug it in", false]
+    : fresh ? ["Sound check passed", true] : ["Tap for sound check", false];
+  $("badgeText").textContent = text;
+  $("badgeIcon").setAttribute("href", good ? "#i-check" : "#i-sound");
+  $("badge").classList.toggle("todo", !good);
 }
+navigator.mediaDevices?.addEventListener("devicechange", () => { if (screen === "home") drawBadge(); });
 
 // ---- Run ----
 let lastState = {};
-const SIGNS = { on: ["circle", "i-headset"], alert: ["triangle", "i-car"], error: ["octagon", "i-mic-off"], off: ["circle", "i-pause"] };
+const NAMES = {
+  "Motor vehicle (road)": "Vehicle", "Vehicle horn, car horn, honking": "Horn", "Car passing by": "Car passing",
+  "Air horn, truck horn": "Truck horn", "Traffic noise, roadway noise": "Traffic", "Accelerating, revving, vroom": "Revving engine",
+};
+const LISTEN_FOR = "Listening for vehicles: Car \u2022 Motorcycle \u2022 Bus \u2022 Horn";
+const view = document.querySelector('[data-screen="run"]');
+
+function showMode(kind, title, detail) {
+  view.className = kind;
+  $("mode").textContent = kind === "on" ? "Audio monitoring active" : title;
+  $("listenFor").textContent = kind === "on" ? LISTEN_FOR : detail;
+  if (kind !== "on") { art.setLevel(0); $("amb").textContent = "--"; }
+  setTheme();
+}
+function setTheme() {   // the phone's own bar follows the alert color
+  const kind = screen === "run" ? view.className : "";
+  document.querySelector("[name=theme-color]").content = { alert: "#ffc700", error: "#ff5e3a" }[kind] || "#0b0e14";
+}
 ear.on.state = (state) => {
   lastState = state;
-  const [shape, picture] = SIGNS[state.kind];
-  document.querySelector('[data-screen="run"]').className = state.kind;
-  $("sign").className = `sign ${shape}`;
-  $("picture").setAttribute("href", `#${picture}`);
   $("state").textContent = state.title;
   $("detail").textContent = state.detail;
+  if (state.kind === "alert") {
+    const name = state.detail.replace("Sounds like: ", ""), s = ear.now();
+    $("found").textContent = `${NAMES[name] || name} detected`;
+    $("beeping").textContent = s.headsetProblem ? "Beeping in wired headset..." : "Beeping...";
+  }
+  if (state.kind === "error") { $("brokenTitle").textContent = state.title; $("brokenText").textContent = state.detail; }
+  showMode(state.kind, state.title, state.detail);
 };
+// Hides the yellow screen early. The beep and the listening go on as usual.
+$("dismiss").onclick = () => {
+  if (ear.now().pausing) showMode("off", "Mic paused", "Playing the beep in your headset..."); else showMode("on");
+};
+
+let lastAmb = 0;
 ear.on.level = (value) => {
   for (const m of all(".level")) m.value = value;
+  if (screen === "run" && view.className === "on") {
+    art.setLevel(value);
+    if (performance.now() - lastAmb > 500) {   // a rough guess, because a phone mic is not a sound meter
+      lastAmb = performance.now();
+      $("amb").textContent = `~${Math.round(Math.max(20, 120 + 20 * Math.log10(Math.max(value * value / 4, 1e-6))))} dB`;
+    }
+  }
   if (screen === "check" && value > 0.1 && ++loud === 3) {
     $("micNext").disabled = false;
     $("micNext").textContent = "Mic works. Next";
@@ -270,8 +271,8 @@ ear.on.changed = () => {
   const s = ear.now();
   $("micUsed").textContent = s.micName ? `Using: ${s.micName}` : "";
   $("keepOpen").textContent = s.screenOn
-    ? "Keep this page open. Listening stops if you lock the phone or switch apps."
-    : "Your phone may turn the screen off, which stops listening. Set Auto-Lock to Never for this run.";
+    ? "Keep this page open. Do not lock the phone."
+    : "The screen may turn off, which stops listening. Set Auto-Lock to Never for this run.";
   if (screen === "info") drawInfo();
 };
 ear.on.alert = (alert) => {
@@ -282,9 +283,10 @@ ear.on.alert = (alert) => {
 };
 
 function drawFacts() {
-  $("time").textContent = clock((Date.now() - Date.parse(run.start)) / 1000);
-  $("count").textContent = run.alerts.length;
-  $("countWord").textContent = run.alerts.length === 1 ? "alert" : "alerts";
+  const s = Math.max(0, Math.floor((Date.now() - Date.parse(run.start)) / 1000)), two = (n) => String(n).padStart(2, "0"), alerts = today();
+  $("time").textContent = `${two(Math.floor(s / 3600))}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+  $("count").textContent = alerts;
+  $("countWord").textContent = `alert${alerts === 1 ? "" : "s"} today`;
 }
 function saveRun() {
   run.end = new Date().toISOString();
@@ -333,51 +335,53 @@ async function endRun() {
   await ear.stop();
   go(`summary/${id}`);
 }
-// Hold for one second, so sweat or an armband does not stop it by accident.
+// Hold for two seconds, so sweat or an armband does not stop it by accident.
 let holdTimer;
 const endHold = () => { clearTimeout(holdTimer); $("stop").classList.remove("holding"); };
-$("stop").onpointerdown = () => {
+$("stop").onpointerdown = (e) => {
+  $("stop").setPointerCapture?.(e.pointerId);   // an alert on top must not cancel the hold
   $("stop").classList.add("holding");
-  holdTimer = setTimeout(() => { endHold(); endRun(); }, 1000);
+  holdTimer = setTimeout(() => { endHold(); endRun(); }, 2000);
 };
 for (const e of ["pointerup", "pointerleave", "pointercancel"]) $("stop").addEventListener(e, endHold);
 $("stop").oncontextmenu = (e) => e.preventDefault();
 $("stop").onclick = (e) => { if (e.detail === 0) endRun(); };   // keyboard and VoiceOver
 
 // Shows right away that the tap worked, because the beep can take a second to come.
-async function test(button, note) {
-  const text = button.dataset.text ||= button.textContent;
-  button.textContent = "Beeping...";
-  button.setAttribute("aria-busy", "true");
-  if (note) note.textContent = "";
+async function test() {
+  const text = $("test").querySelector("span");
+  text.textContent = "Beeping...";
+  $("test").setAttribute("aria-busy", "true");
+  $("testNote").textContent = "";
   const ok = await ear.testBeep();
-  button.textContent = text;
-  button.removeAttribute("aria-busy");
-  if (!ok && note) note.textContent = "The beep did not play. Tap again. If it keeps failing, do the sound check.";
-  return ok;
+  text.textContent = "Test headset beep";
+  $("test").removeAttribute("aria-busy");
+  if (!ok) $("testNote").textContent = "The beep did not play. Tap again. If it keeps failing, do the sound check.";
 }
+$("test").onclick = test;
 $("runBeep").onclick = async () => {
-  const ok = await test($("runBeep"));
-  if (!ok && run) $("detail").textContent = "The test beep did not play. Tap Test beep again.";
+  const ok = await ear.testBeep();
+  if (!ok && run) $("listenFor").textContent = "The test beep did not play. Tap the sound icon again.";
 };
-$("test").onclick = () => test($("test"), $("testNote"));
 
 // ---- History and summary ----
 function drawHistory() {
   const runs = [...store.me().runs].reverse();
   $("noRuns").hidden = runs.length > 0;
+  $("historyCount").textContent = `${countOf(runs.length, "run")} saved`;
   $("runs").hidden = $("saveAll").hidden = !runs.length;
   $("runs").replaceChildren(...runs.map((r) => {
     const row = make("a", { className: "row", href: `#summary/${r.id}` },
       make("span", {}, make("b", { textContent: dayOf(r.start) }), make("small", { textContent: describe(r) })));
-    row.insertAdjacentHTML("beforeend", '<svg aria-hidden="true"><use href="#i-next"/></svg>');
+    row.insertAdjacentHTML("afterbegin", '<svg aria-hidden="true"><use href="#i-run"/></svg>');
+    row.insertAdjacentHTML("beforeend", '<svg class="next" aria-hidden="true"><use href="#i-next"/></svg>');
     return row;
   }));
 }
 
 function drawSummary(id) {
   const r = shownRun = store.findRun(id), wrong = r.alerts.filter((a) => a.wrong).length;
-  $("runTitle").textContent = r.old ? "Tests before accounts" : dayOf(r.start);
+  $("runTitle").textContent = r.old ? "First tests" : dayOf(r.start);
   const facts = [["Alerts", r.alerts.length], ["False alarms", wrong]];
   if (!r.old) facts.unshift(["Time", clock(secondsOf(r))], ["Mic was listening", clock(r.heard)]);
   $("totals").replaceChildren(...facts.map(([name, value]) =>
@@ -417,7 +421,7 @@ $("deleteRun").onclick = async () => {
 function choices(id, options) {
   $(id).replaceChildren(...options.map(([value, text]) => {
     const input = make("input", { type: "radio", name: id, value });
-    input.onchange = () => { settings()[id] = value; store.save(); drawSettings(); };
+    input.onchange = () => { settings()[id] = value; store.save(); if (id === "seconds") drawSeconds(); else drawSettings(); };
     return make("label", {}, input, make("span", { textContent: text }));
   }));
 }
@@ -432,37 +436,45 @@ function setVolume(value) {
 function drawVolume() {
   for (const label of all(".volume")) {
     label.querySelector("input").value = settings().volume;
-    label.querySelector("output").textContent = settings().volume;
+    label.querySelector("output").textContent = `(${settings().volume * 10}%)`;
+    label.querySelector("input").style.setProperty("--fill", `${(settings().volume - 1) / 9 * 100}%`);
   }
 }
 for (const slider of all(".volume input")) {
   slider.oninput = () => setVolume(Number(slider.value));
-  slider.onchange = () => (screen === "settings" ? test($("test"), $("testNote")) : $("beepAnswers").hidden || playCheck());
+  slider.onchange = () => (screen === "settings" ? test() : $("beepAnswers").hidden || playCheck());
 }
 
-function drawSettings() {
-  const account = store.me(), s = settings();
-  drawVolume();
-  for (const id of ["seconds", "sensitivity"]) for (const i of all("input", $(id))) i.checked = i.value === String(s[id]);
-  $("secondsHelp").textContent = s.seconds < 4 && account.pauses
+const mark = (id) => { for (const i of all("input", $(id))) i.checked = i.value === String(settings()[id]); };
+
+function drawSeconds() {
+  mark("seconds");
+  $("secondsHelp").textContent = settings().seconds < 4 && store.me().pauses
     ? "With your headset, the fastest is about 4 seconds, because the iPhone must pause its mic for each beep."
-    : `If a vehicle keeps making sound, you hear another beep after about ${s.seconds} seconds.`;
+    : `If a vehicle keeps making sound, you hear another beep after about ${settings().seconds} seconds.`;
+}
+
+async function drawSettings() {
+  const picked = settings().sensitivity, runs = store.me().runs.length;
+  drawVolume();
+  mark("sensitivity");
+  $("threshold").textContent = `${ear.thresholdNow().toFixed(2)} threshold`;
   $("sensitivityHelp").textContent = {
     low: "Fewer false alarms, but it misses more vehicles.", normal: "Good for most roads.",
-    high: "Finds more vehicles, but gives more false alarms." }[s.sensitivity];
-  $("account").textContent = account.hash ? account.name : "Using the app without an account";
-  $("makeAccount").hidden = Boolean(account.hash);
-  $("logout").hidden = !account.hash;
-  $("version").textContent = `Version ${ear.VERSION}`;
+    high: "Finds more vehicles, but gives more false alarms." }[picked];
+  $("savedCount").textContent = `${countOf(runs, "run")} saved (CSV Export)`;
+  const saved = await caches?.open(`vehicle-alert-${ear.VERSION}`).then((c) => c.match("models/yamnet.tflite")).catch(() => null);
+  $("version").textContent = `v${ear.VERSION}.0 \u2022 ${saved ? "Offline Ready" : "Needs internet"}`;
 }
 async function drawInfo() { $("soundInfo").textContent = await ear.soundInfo(); }
-function drawPrivacy() {
-  document.querySelector('[data-screen="privacy"] .back').href = store.me() ? "#settings" : "#welcome";
-}
 
 // ---- Start of the page ----
 // Links opened inside Messenger, Facebook and similar apps use a limited browser.
 $("inApp").hidden = !/FBAN|FBAV|FB_IAB|Messenger|Instagram|TikTok|Line\//i.test(navigator.userAgent);
+const device = /iPhone/.test(navigator.userAgent) ? "iPhone" : /iPad/.test(navigator.userAgent) ? "iPad" : /Android/.test(navigator.userAgent) ? "Android" : "Computer";
+for (const p of all(".device")) p.textContent = `${device} \u2022 ${/Safari/.test(navigator.userAgent) && device.startsWith("iP") ? "Safari PWA" : "Web app"}`;
+art.drawRing($("homeRing"));
+art.drawRing($("liveRing"), true);
 drawVolume();
 try {
   await ear.setUp(settings);
