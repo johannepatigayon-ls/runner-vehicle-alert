@@ -1,6 +1,6 @@
 // Keeps a copy of the page on the phone, so it still opens with weak signal.
 // It uses the newest version when online.
-const VERSION = "8";
+const VERSION = "9";
 const CACHE = `vehicle-alert-${VERSION}`;
 // ?v= makes sure that files from two different versions are never mixed.
 const FILES = [new Request("./", { cache: "reload" }),

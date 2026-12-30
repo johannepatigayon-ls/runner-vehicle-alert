@@ -1,6 +1,6 @@
 // The screens: accounts, sound check, run, history and settings.
-import * as ear from "./listener.js?v=8";
-import * as store from "./store.js?v=8";
+import * as ear from "./listener.js?v=9";
+import * as store from "./store.js?v=9";
 
 const $ = (id) => document.getElementById(id);
 const all = (selector, inside = document) => [...inside.querySelectorAll(selector)];

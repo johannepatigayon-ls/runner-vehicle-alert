@@ -1,9 +1,9 @@
 // Listens to the mic, finds vehicles and beeps. It knows nothing about the screens.
-import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js?v=8";
-import { atMost, ChosenOutput, Player, wait } from "./sound.js?v=8";
+import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js?v=9";
+import { atMost, ChosenOutput, Player, wait } from "./sound.js?v=9";
 import { AudioClassifier } from "./vendor/mediapipe-1.1.1/audio_bundle.mjs";
 
-export const VERSION = "8";   // also change ?v= above, in app.js, in index.html and in sw.js
+export const VERSION = "9";   // also change ?v= above, in app.js, in index.html and in sw.js
 const MODEL_SIZE = 15600;     // YAMNet input: 0.975 seconds at 16000 Hz
 const PAUSED_GAP = 4;         // with a mic pause, beeps cannot come faster than this (seconds)
 

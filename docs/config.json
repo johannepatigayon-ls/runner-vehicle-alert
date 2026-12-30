@@ -1,5 +1,5 @@
 {
-  "threshold": 0.35,
+  "threshold": 0.3,
   "cooldown_seconds": 4,
   "hits_needed": 1,
   "hits_window": 3,
@@ -16,12 +16,6 @@
     "Bus",
     "Motorcycle",
     "Traffic noise, roadway noise",
-    "Engine",
-    "Light engine (high frequency)",
-    "Medium engine (mid frequency)",
-    "Heavy engine (low frequency)",
-    "Engine starting",
-    "Idling",
     "Accelerating, revving, vroom"
   ]
 }
