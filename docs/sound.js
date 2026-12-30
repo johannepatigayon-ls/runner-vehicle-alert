@@ -11,12 +11,27 @@ const SOUNDS = {
 };
 const NOTE = 0.17, LEAD = 0.25, RATE = 44100;
 
-// Makes a small WAV file in memory. It starts with a short silence, because
-// headset adapters can cut the first moment of a sound.
-function makeWav(name, volume) {
+// Volume 1 to 10. Each step is 3 dB, which is a change that people can hear.
+export const gainOf = (volume) => 10 ** ((volume - 10) * 3 / 20);
+
+// Makes the sound. It starts with a short silence, because headset adapters can cut
+// the first moment of a sound. The second tone (3 x hz) makes it easier to hear outside.
+function makeSound(name, volume) {
   const notes = SOUNDS[name];
   const seconds = notes.length ? LEAD + notes.length * NOTE + 0.1 : 1;
-  const count = Math.round(seconds * RATE);
+  const sound = new Float32Array(Math.round(seconds * RATE));
+  notes.forEach((hz, n) => {
+    const first = Math.round((LEAD + n * NOTE) * RATE), size = Math.round(0.15 * RATE), fade = 0.01 * RATE;
+    for (let i = 0; i < size; i++) {
+      const edge = Math.min(1, i / fade, (size - i) / fade), turn = 2 * Math.PI * hz * i / RATE;
+      sound[first + i] = (Math.sin(turn) + Math.sin(3 * turn) / 3) * edge * gainOf(volume);
+    }
+  });
+  return sound;
+}
+
+function makeWav(name, volume) {
+  const sound = makeSound(name, volume), count = sound.length;
   const data = new DataView(new ArrayBuffer(44 + count * 2));
   const text = (at, s) => [...s].forEach((c, i) => data.setUint8(at + i, c.charCodeAt(0)));
   text(0, "RIFF"); data.setUint32(4, 36 + count * 2, true); text(8, "WAVEfmt ");
@@ -24,19 +39,13 @@ function makeWav(name, volume) {
   data.setUint32(24, RATE, true); data.setUint32(28, RATE * 2, true);
   data.setUint16(32, 2, true); data.setUint16(34, 16, true);
   text(36, "data"); data.setUint32(40, count * 2, true);
-  notes.forEach((hz, n) => {
-    const first = Math.round((LEAD + n * NOTE) * RATE), size = Math.round(0.15 * RATE), fade = 0.01 * RATE;
-    for (let i = 0; i < size; i++) {
-      const edge = Math.min(1, i / fade, (size - i) / fade);
-      data.setInt16(44 + (first + i) * 2, Math.sin(2 * Math.PI * hz * i / RATE) * edge * volume * 32000, true);
-    }
-  });
+  sound.forEach((x, i) => data.setInt16(44 + i * 2, x * 32000, true));
   return URL.createObjectURL(new Blob([data], { type: "audio/wav" }));
 }
 
 // A normal audio player. Unlike Web Audio, it tells us when the sound has really ended.
 export class Player {
-  constructor() { this.audio = new Audio(); this.files = {}; }
+  constructor() { this.audio = new Audio(); this.files = {}; this.busy = false; }
 
   load(name, volume) {
     this.audio.dataset.sound = name;
@@ -44,17 +53,28 @@ export class Player {
     this.audio.loop = name === "silence";
   }
   // Safari only lets us play later if the first play happens inside a tap.
+  // It must never replace a beep that is still playing.
   silence() {
-    this.load("silence", 0);
-    return this.audio.play().catch(() => {});
+    if (this.busy) return;
+    this.load("silence", 1);
+    this.audio.play().catch(() => {});
   }
+  // Returns true only when the whole sound was played.
   async play(name, volume) {
-    this.load(name, volume);
-    await atMost(2000, this.audio.play());
-    // Look at the player itself, because a phone can lose the "ended" event.
-    for (let i = 0; i < 80 && !this.audio.ended; i++) await wait(30);
+    this.busy = true;
+    try {
+      for (let attempt = 0; attempt < 2 && this.busy; attempt++) {
+        this.load(name, volume);
+        const started = await atMost(1500, this.audio.play().then(() => true, () => false));
+        // Look at the player itself, because a phone can lose the "ended" event.
+        for (let i = 0; started && this.busy && i < 60 && !this.audio.ended; i++) await wait(30);
+        if (started && this.audio.ended) return true;
+        if (this.audio.currentTime > LEAD) return false;   // partly heard, so do not repeat it
+      }
+      return false;
+    } finally { this.busy = false; }
   }
-  stop() { this.audio.pause(); }
+  stop() { this.busy = false; this.audio.pause(); }
 }
 
 // Plays through a chosen output while the mic stays on. This is newer in Safari and may not
@@ -73,21 +93,15 @@ export class ChosenOutput {
     await atMost(2000, this.audio.play());
   }
   async play(name, volume) {
-    let at = this.context.currentTime + 0.1;
-    for (const hz of SOUNDS[name]) {
-      const tone = this.context.createOscillator(), gain = this.context.createGain();
-      tone.frequency.value = hz;
-      gain.gain.setValueAtTime(0, at);
-      gain.gain.linearRampToValueAtTime(volume / 2, at + 0.01);
-      gain.gain.setValueAtTime(volume / 2, at + 0.14);
-      gain.gain.linearRampToValueAtTime(0, at + 0.15);
-      tone.connect(gain);
-      this.outs.forEach((o) => gain.connect(o));
-      tone.start(at);
-      tone.stop(at + 0.16);
-      at += NOTE;
-    }
-    await wait(SOUNDS[name].length * NOTE * 1000 + 300);
+    if (this.context.state !== "running" || this.audio.paused) return false;
+    const sound = makeSound(name, volume).map((x) => x / 2);   // two tracks are added together
+    const file = this.context.createBuffer(1, sound.length, RATE), tone = this.context.createBufferSource();
+    file.copyToChannel(sound, 0);
+    tone.buffer = file;
+    this.outs.forEach((o) => tone.connect(o));
+    tone.start();
+    await wait(file.duration * 1000 + 200);
+    return this.context.state === "running";
   }
   stop() { this.audio.pause(); this.audio.srcObject = null; }
 }

@@ -5,77 +5,239 @@
 <!-- Privacy lock: the browser blocks this page from contacting any other website. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#edf0f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b2026" media="(prefers-color-scheme: dark)">
+<meta name="description" content="Extra warning for runners. Beeps when a vehicle sounds close.">
 <title>Vehicle Alert</title>
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="manifest" href="manifest.webmanifest?v=8">
+<link rel="apple-touch-icon" href="icons/icon-180.png?v=8">
+<link rel="icon" href="icons/icon-192.png?v=8">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
-<main>
-  <h1>Vehicle Alert</h1>
-  <p class="warn">Extra warning only. It can miss vehicles and give false alerts. Always look around and follow traffic and race rules.</p>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-car" viewBox="0 0 48 48"><path fill="currentColor" fill-rule="evenodd" d="M14 9h20a4 4 0 0 1 3.8 2.7L41 21a5 5 0 0 1 4 4.9V38a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-2H11v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V25.9A5 5 0 0 1 7 21l3.2-9.3A4 4 0 0 1 14 9zm0 4-2.700 8h25.400L34 13zM11 25.500a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm26 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></symbol>
+  <symbol id="i-headset" viewBox="0 0 48 48"><path fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" d="M9 29v-5a15 15 0 0 1 30 0v5"/><rect fill="currentColor" x="5" y="26" width="10" height="16" rx="4"/><rect fill="currentColor" x="33" y="26" width="10" height="16" rx="4"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 48 48"><path stroke="currentColor" stroke-width="7" stroke-linecap="round" d="M17 12v24M31 12v24"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 48 48"><rect fill="currentColor" x="18" y="5" width="12" height="23" rx="6"/><path fill="none" stroke="currentColor" stroke-width="3.500" stroke-linecap="round" d="M12 23a12 12 0 0 0 24 0M24 35v7M17 42h14"/><path stroke="var(--sign-fill)" stroke-width="9" d="M7 7l34 34"/><path stroke="currentColor" stroke-width="4" stroke-linecap="round" d="M7 7l34 34"/></symbol>
+  <symbol id="i-road" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" d="M8.500 3 4 21M15.500 3 20 21M12 4v2.500M12 10.500v3M12 17.500V21"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5.500l3.500 2"/></g></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"><path d="M3 7h8M17 7h4M3 17h4M13 17h8"/><circle cx="14" cy="7" r="2.800"/><circle cx="10" cy="17" r="2.800"/></g></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round" d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round" d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="road" viewBox="0 0 390 230" preserveAspectRatio="xMidYMax slice"><path class="asphalt" d="M172 0h46l250 230H-78z"/><path class="paint" d="M176 0h3L-40 230h-20zM211 0h3l236 230h-20z"/><path class="lane" d="M194 8h2.500l.500 14h-3.500zM193 36h4l1 24h-6zM191 78h8l1.500 38h-11zM188.500 140h13l3 90h-19z"/></symbol>
+</svg>
 
-  <p id="inApp" class="notice" hidden>You opened this inside another app. Please open it in Safari: tap the menu (three dots), then choose the option to open in your browser. Or copy the link and paste it in Safari.</p>
+<p id="inApp" class="notice" hidden>You opened this inside another app. Open it in Safari or Chrome instead: tap the menu (three dots), then pick the option to open in your browser.</p>
 
-  <section id="status" class="off" aria-live="assertive">
-    <div id="state">LOADING</div>
-    <div id="detail">If this stays, reload the page.</div>
+<main id="app">
+
+  <section data-screen="loading" class="center">
+    <p id="loading">Loading. If this stays, reload the page.</p>
   </section>
 
-  <section id="micNow" hidden>
-    <div id="micTitle"></div>
-    <div id="micName"></div>
-    <label>Sound going in <meter id="level" min="0" max="1"></meter></label>
+  <!-- First visit -->
+  <section data-screen="welcome" class="hero" hidden>
+    <div class="scene"><svg class="road" aria-hidden="true"><use href="#road"/></svg>
+      <div class="sign triangle" aria-hidden="true"><svg class="shape" viewBox="0 0 100 90"><path d="M50 6 94 84H6z"/></svg><svg class="picture"><use href="#i-car"/></svg></div>
+    </div>
+    <h1 tabindex="-1">Vehicle Alert</h1>
+    <p class="lead">A beep in your headset when a vehicle sounds close. You still look around. This is an extra warning.</p>
+    <div class="actions">
+      <a class="button" href="#signup">Create account</a>
+      <a class="button quiet" href="#login" id="toLogin">Log in</a>
+      <button class="link" id="guest">Use without an account</button>
+    </div>
   </section>
 
-  <button id="start" disabled>Start listening</button>
-  <button id="stop" hidden>Hold to stop</button>
-  <section id="methods" class="card" hidden>
-    <h2>Headset sound test</h2>
-    <p>Tap A. If the whole beep is in your headset, stop there. If not, tap B, then C. The app remembers the last one you tapped.</p>
-    <button value="stay" class="small">A: Mic stays on (best)</button>
-    <button value="short" class="small">B: Short mic pause</button>
-    <button value="long" class="small">C: Long mic pause</button>
-    <p id="methodNote" role="status"></p>
-  </section>
-  <p id="why">After you tap Start, your phone asks for the microphone. It is used only to listen for vehicle sounds. The sound stays on this phone. It is never saved or sent.</p>
-  <p id="screen" hidden>Keep this page open and the screen on. Listening stops if you lock the phone or switch apps.</p>
-
-  <section class="card">
-    <label>Sensitivity
-      <select id="sensitivity">
-        <option value="high">High: more alerts, more false alarms</option>
-        <option value="normal" selected>Normal</option>
-        <option value="low">Low: fewer alerts, misses more</option>
-      </select>
-    </label>
-    <label>Seconds between beeps
-      <select id="cooldown"><option>2</option><option>4</option><option>6</option><option>10</option></select>
-    </label>
-    <label>Beep volume <input id="volume" type="range" min="0.1" max="1" step="0.1" value="0.6"></label>
-    <label id="micRow" hidden>Microphone <select id="mic"></select></label>
-    <button id="test" class="small">Test beep</button>
+  <section data-screen="signup" hidden>
+    <a class="back" href="#welcome" data-back><svg aria-hidden="true"><use href="#i-back"/></svg>Back</a>
+    <h1 tabindex="-1">Create account</h1>
+    <p>Your account is saved only on this phone. There is no email, and nothing is sent to us.</p>
+    <form id="signupForm" novalidate>
+      <label>Name or nickname <input id="newName" maxlength="24" autocomplete="nickname" autocapitalize="words"></label>
+      <label>Passcode <input id="newPass" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-describedby="passHelp"></label>
+      <p id="passHelp" class="help">4 to 8 numbers. Do not reuse your phone or bank PIN. We cannot reset it, because it never leaves this phone.</p>
+      <p class="problem" id="signupProblem" role="alert"></p>
+      <button class="button">Create account</button>
+    </form>
   </section>
 
-  <section class="card">
-    <h2>Alerts: <span id="count">0</span></h2>
-    <ol id="log"></ol>
-    <button id="save" class="small">Save log (CSV)</button>
-    <button id="clear" class="small">Delete log</button>
+  <section data-screen="login" hidden>
+    <a class="back" href="#welcome" data-back><svg aria-hidden="true"><use href="#i-back"/></svg>Back</a>
+    <h1 tabindex="-1">Log in</h1>
+    <form id="loginForm" novalidate>
+      <fieldset id="who"><legend>Who is running?</legend><div id="names" class="group"></div></fieldset>
+      <label>Passcode <input id="pass" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></label>
+      <p class="problem" id="loginProblem" role="alert"></p>
+      <button class="button">Log in</button>
+    </form>
+    <button class="link" id="forgot">Forgot your passcode?</button>
   </section>
 
-  <details class="card">
-    <summary>Sound info (screenshot this if something is wrong)</summary>
-    <pre id="soundInfo">Tap Start listening first.</pre>
-  </details>
+  <section data-screen="safety" hidden>
+    <h1 tabindex="-1">Before you run</h1>
+    <p class="lead">This app is only an extra warning.</p>
+    <ul class="points">
+      <li>It can miss vehicles. Quiet ones, like electric cars and bicycles, are easy to miss.</li>
+      <li>It can beep when there is no vehicle.</li>
+      <li>The beep comes about 1 to 2 seconds after the sound.</li>
+      <li>Always look around, and follow traffic and race rules.</li>
+    </ul>
+    <div class="actions"><button class="button" id="safetyOk">I understand</button></div>
+  </section>
 
-  <details class="card">
-    <summary>Privacy and credits</summary>
-    <p>All detection runs on this phone. No sound is saved or sent. The log has only the time, sound class, score and microphone name. It stays in this browser until you delete it. There are no accounts, ads, analytics or location.</p>
-    <p>The website host can see normal visit details, such as your IP address, when the page loads.</p>
+  <!-- Sound check: used the first time and before a run -->
+  <section data-screen="check" hidden>
+    <a class="back" href="#home" id="checkLater"><svg aria-hidden="true"><use href="#i-back"/></svg>Skip for now</a>
+    <h1 tabindex="-1">Sound check</h1>
+    <ol class="steps" aria-label="Steps"><li>Headset</li><li>Mic</li><li>Beep</li></ol>
+
+    <div data-step="1">
+      <h2>Plug in your headset</h2>
+      <p>Then allow the microphone. It is used only to listen for vehicles. The sound stays on this phone, and it is never saved or sent.</p>
+      <div class="actions"><button class="button" id="micOn">Turn on the mic</button></div>
+    </div>
+    <div data-step="2" hidden>
+      <h2 id="micAsk">Clap or say hello</h2>
+      <p id="micUsed"></p>
+      <meter class="level" min="0" max="1" aria-label="Sound going in"></meter>
+      <div class="actions"><button class="button" id="micNext" disabled>Waiting for sound...</button></div>
+    </div>
+    <div data-step="3" hidden>
+      <h2 id="beepAsk">Play the beep</h2>
+      <p id="beepHelp">Listen for three short tones in your headset.</p>
+      <div class="actions" id="beepPlay"><button class="button" id="checkBeep">Play beep</button></div>
+      <div class="actions" id="beepAnswers" hidden>
+        <button class="button" value="yes">In my headset</button>
+        <button class="button quiet" value="speaker">From the phone speaker</button>
+        <button class="button quiet" value="none">I heard nothing</button>
+        <button class="link" id="beepAgain">Play it again</button>
+      </div>
+      <label class="volume">Volume <output></output><input type="range" min="1" max="10" step="1"></label>
+    </div>
+  </section>
+
+  <!-- Tabs -->
+  <section data-screen="home" class="hero tabbed" hidden>
+    <h1 tabindex="-1" id="hello">Ready to run?</h1>
+    <div class="scene"><svg class="road" aria-hidden="true"><use href="#road"/></svg>
+      <button id="start" class="sign circle"><svg class="shape" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46"/></svg><svg class="picture" aria-hidden="true"><use href="#i-headset"/></svg><span>Start run</span></button>
+    </div>
+    <p class="problem" id="startProblem" role="alert"></p>
+    <div class="group">
+      <a class="row" href="#check" id="checkRow"><span><b>Sound check</b><small id="checkedWhen"></small></span><svg aria-hidden="true"><use href="#i-next"/></svg></a>
+      <a class="row" id="lastRun" hidden><span><b>Last run</b><small></small></span><svg aria-hidden="true"><use href="#i-next"/></svg></a>
+    </div>
+    <p class="caution">Extra warning only. It can miss vehicles, so keep looking around.</p>
+  </section>
+
+  <section data-screen="history" class="tabbed" hidden>
+    <h1 tabindex="-1">History</h1>
+    <div id="runs" class="group"></div>
+    <div id="noRuns" hidden><p class="lead">No runs yet.</p><p>Your time and alerts will show here after your first run.</p><a class="button quiet" href="#home">Go to Run</a></div>
+    <button class="button quiet" id="saveAll">Save all as CSV</button>
+  </section>
+
+  <section data-screen="settings" class="tabbed" hidden>
+    <h1 tabindex="-1">Settings</h1>
+    <h2>Beep</h2>
+    <div class="group pad">
+      <label class="volume">Volume <output></output><input type="range" min="1" max="10" step="1"></label>
+      <p class="help">Also turn up your phone's own volume buttons.</p>
+      <fieldset class="segments"><legend>Beep again after</legend><div id="seconds"></div></fieldset>
+      <p class="help" id="secondsHelp"></p>
+      <button class="button quiet" id="test">Test beep</button>
+      <p class="help" id="testNote" role="status"></p>
+    </div>
+    <h2>Detection</h2>
+    <div class="group pad">
+      <fieldset class="segments"><legend>Sensitivity</legend><div id="sensitivity"></div></fieldset>
+      <p class="help" id="sensitivityHelp"></p>
+    </div>
+    <h2>Account</h2>
+    <div class="group">
+      <p class="row" id="account"></p>
+      <a class="row action" href="#signup" id="makeAccount">Create an account</a>
+      <button class="row action" id="logout">Log out</button>
+      <button class="row action danger" id="erase">Delete my data</button>
+    </div>
+    <h2>Help</h2>
+    <div class="group">
+      <a class="row" href="#check"><span>Sound check</span><svg aria-hidden="true"><use href="#i-next"/></svg></a>
+      <a class="row" href="#privacy"><span>Privacy and credits</span><svg aria-hidden="true"><use href="#i-next"/></svg></a>
+      <a class="row" href="#info"><span>Sound info</span><svg aria-hidden="true"><use href="#i-next"/></svg></a>
+    </div>
+    <p id="version"></p>
+  </section>
+
+  <section data-screen="info" hidden>
+    <a class="back" href="#settings" data-back><svg aria-hidden="true"><use href="#i-back"/></svg>Back</a>
+    <h1 tabindex="-1">Sound info</h1>
+    <p>If a beep goes wrong, take a screenshot of this page.</p>
+    <pre id="soundInfo"></pre>
+  </section>
+
+  <section data-screen="privacy" hidden>
+    <a class="back" href="#settings" data-back><svg aria-hidden="true"><use href="#i-back"/></svg>Back</a>
+    <h1 tabindex="-1">Privacy and credits</h1>
+    <h2>Your sound</h2>
+    <p>The mic sound is checked on this phone, then thrown away. It is never saved or sent.</p>
+    <h2>Your account</h2>
+    <p>Your name, settings and runs are saved only in this browser. The passcode is saved in a scrambled form. It keeps other people from opening your history by accident, but it is not strong protection if someone has your unlocked phone.</p>
+    <p>Each alert keeps the time, sound class, score and microphone name. Your location is never used. There are no ads or tracking.</p>
+    <p>Your browser can delete this data if you do not open the app for a while or clear your browsing data. Save a CSV of the runs you want to keep. You can delete everything in Settings, under Delete my data.</p>
+    <h2>The website</h2>
+    <p>The website host, GitHub Pages, can see normal visit details, such as your IP address, when the page loads.</p>
+    <h2>Credits</h2>
     <p>Uses YAMNet and MediaPipe by Google, Apache License 2.0 (<a href="vendor/mediapipe-1.1.1/LICENSE.txt">license</a>). YAMNet was trained on AudioSet (dataset CC BY 4.0, ontology CC BY-SA 4.0).</p>
-  </details>
-  <p id="version"></p>
+  </section>
+
+  <!-- During a run -->
+  <section data-screen="run" class="off" hidden>
+    <h1 class="unseen" tabindex="-1">Run</h1>
+    <div class="facts"><p><b id="time">0:00</b> <span>time</span></p><p><b id="count">0</b> <span id="countWord">alerts</span></p></div>
+    <div id="status" aria-live="assertive">
+      <div class="sign" id="sign" aria-hidden="true">
+        <svg class="shape for-circle" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/></svg>
+        <svg class="shape for-triangle" viewBox="0 0 100 90"><path class="rim" d="M50 6 94 84H6z"/><path d="M50 6 94 84H6z"/></svg>
+        <svg class="shape for-octagon" viewBox="0 0 100 100"><path d="M31 4h38l27 27v38L69 96H31L4 69V31z"/></svg>
+        <svg class="picture"><use id="picture" href="#i-pause"/></svg>
+      </div>
+      <p id="state"></p>
+      <p id="detail"></p>
+    </div>
+    <meter class="level" min="0" max="1" aria-label="Sound going in"></meter>
+    <p id="keepOpen"></p>
+    <div class="actions two">
+      <button class="button quiet" id="runBeep">Test beep</button>
+      <button class="button" id="stop">Hold to stop</button>
+    </div>
+  </section>
+
+  <section data-screen="summary" hidden>
+    <a class="back" href="#history" data-back><svg aria-hidden="true"><use href="#i-back"/></svg>History</a>
+    <h1 tabindex="-1" id="runTitle"></h1>
+    <dl class="totals" id="totals"></dl>
+    <h2 id="alertsTitle">Alerts</h2>
+    <p id="alertsHelp">Was there no vehicle? Mark it as a false alarm. The mark is saved in your CSV file.</p>
+    <div id="alerts" class="group"></div>
+    <div class="actions">
+      <button class="button quiet" id="saveRun">Save as CSV</button>
+      <button class="link danger" id="deleteRun">Delete this run</button>
+    </div>
+  </section>
 </main>
-<script type="module" src="app.js?v=7"></script>
+
+<nav id="tabs" aria-label="Main" hidden>
+  <a href="#home"><svg aria-hidden="true"><use href="#i-road"/></svg>Run</a>
+  <a href="#history"><svg aria-hidden="true"><use href="#i-clock"/></svg>History</a>
+  <a href="#settings"><svg aria-hidden="true"><use href="#i-sliders"/></svg>Settings</a>
+</nav>
+
+<dialog id="ask" aria-labelledby="askTitle"><h2 id="askTitle"></h2><p id="askText"></p>
+  <div class="actions"><button class="button danger" id="askYes"></button><button class="button quiet" id="askNo">Cancel</button></div></dialog>
+
+<script type="module" src="app.js?v=8"></script>
 </body>
 </html>

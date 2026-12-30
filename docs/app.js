@@ -1,474 +1,473 @@
-import { AlertLogic, boost, headsetToUse, isPhoneMic, loudnessOf, resample } from "./logic.js?v=7";
-import { atMost, ChosenOutput, Player, wait } from "./sound.js?v=7";
-import { AudioClassifier } from "./vendor/mediapipe-1.1.1/audio_bundle.mjs";
+// The screens: accounts, sound check, run, history and settings.
+import * as ear from "./listener.js?v=8";
+import * as store from "./store.js?v=8";
 
-const VERSION = "7";   // also change ?v= below, in index.html and in sw.js
 const $ = (id) => document.getElementById(id);
-const MODEL_SIZE = 15600;   // YAMNet input: 0.975 seconds at 16000 Hz
-const LOG_KEY = "vehicle-alert-log";
+const all = (selector, inside = document) => [...inside.querySelectorAll(selector)];
+const make = (tag, props = {}, ...children) => {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children);
+  return el;
+};
+const settings = () => store.me()?.settings || store.FIRST_SETTINGS;
 
-let config, classifier, logic;
-let context, stream, source, tap, wakeLock, watchdog;
-let buffer = new Float32Array(0);
-let running = false, lastSound = 0, alertTimer, holdTimer;
-let recovering = false;   // true while the mic is being opened again
-let pickedMic = "", knownMics = "", micName = "";
-let headsetOut = null;    // the headset, if the phone lists one as an output
-let method = localStorage.getItem("vehicle-alert-method") || "short";   // how to reach the headset
-let chosen;               // used by method "stay"
-let steps = [], reopened = 0, micTurn = 0, alertUntil = 0;
-const player = new Player();
-let log = readLog();
+let screen = "", run = null, ticker, lastTick = 0, lastSave = 0, shownRun = null;
 
-function readLog() {
-  try { return JSON.parse(localStorage.getItem(LOG_KEY)) || []; } catch { return []; }
+// ---- Moving between screens ----
+const TABS = ["home", "history", "settings"], OPEN_TO_ALL = ["welcome", "signup", "login", "privacy"];
+
+function allowed(name) {
+  const account = store.me();
+  if (run) return "run";
+  if (!account) return OPEN_TO_ALL.includes(name) ? name : store.accounts().length ? "login" : "welcome";
+  if (!account.safetyOk) return "safety";
+  if (["", "welcome", "login", "run", "safety", "loading"].includes(name)) return "home";
+  return name === "signup" && account.hash ? "settings" : name;
 }
 
-function show(kind, state, detail) {
-  $("status").className = kind;
-  $("state").textContent = state;
-  $("detail").textContent = detail;
+function go(name) {
+  if (location.hash === `#${name}`) showScreen(); else location.hash = name;
 }
 
-// ---- Sound out ----
-const isIPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
-const reasonOf = (e) => e.name === "NotAllowedError"
-  ? "Safari blocked the mic. Hold Stop, then start again and allow the mic." : e.message;
-
-// Tells the iPhone what we are doing: "playback" or "play-and-record".
-function setSession(type) {
-  if (navigator.audioSession) navigator.audioSession.type = type;
-}
-
-// While its own mic is open, an iPhone sends all sound to its speaker, even with a headset
-// plugged in (https://bugs.webkit.org/show_bug.cgi?id=337594). Closing the mic brings the
-// sound back to the headset. The three ways to beep are:
-//   stay  = keep the mic on and choose the headset (no pause, but not every iPhone obeys)
-//   short = close the mic, beep in the headset, open the mic again
-//   long  = the same with more waiting, for slow adapters
-const headsetProblem = () => isIPhone && isPhoneMic(micName) && headsetOut !== null;
-const methodNow = () => !headsetProblem() ? "direct" : method === "stay" && !chosen ? "short" : method;
-
-const isPhoneSpeaker = (label) => /speaker|receiver/i.test(label);
-async function outputs() {
-  return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audiooutput");
-}
-async function outputNow() {
-  const all = await outputs();
-  return ((all.find((d) => d.deviceId === "default") || all[0])?.label || "").replace(/^Default - /, "");
-}
-
-// Waits until the iPhone says that sound has left its speaker, and stays that way.
-async function leaveSpeaker() {
-  for (const type of ["playback", "auto"]) {
-    setSession(type);
-    player.silence();                     // the phone only moves a sound that is playing
-    for (let i = 0, good = 0; i < 15 && running; i++) {
-      await wait(100);
-      const label = await outputNow();
-      if (!label && i > 10) return;       // this phone does not tell us
-      good = label && !isPhoneSpeaker(label) ? good + 1 : 0;
-      if (good === 3) return;
-    }
+function showScreen() {
+  const [wanted, id] = location.hash.slice(1).split("/");
+  let name = allowed(wanted);
+  if (name === "summary" && !store.findRun(id)) name = "history";
+  const old = screen;
+  if (screen === "check" && name !== "check") leaveCheck();
+  screen = name;
+  for (const s of all("[data-screen]")) s.hidden = s.dataset.screen !== name;
+  $("tabs").hidden = !TABS.includes(name);
+  for (const a of all("#tabs a")) a.setAttribute("aria-current", a.hash === `#${name}` ? "page" : "false");
+  document.body.classList.toggle("running", name === "run");
+  ({ login: drawLogin, signup: drawSignup, check: drawCheck, home: drawHome, history: drawHistory,
+    settings: drawSettings, summary: () => drawSummary(id), info: drawInfo, privacy: drawPrivacy })[name]?.();
+  if (old !== name) {
+    scrollTo(0, 0);
+    document.querySelector(`[data-screen="${name}"] h1`)?.focus({ preventScroll: true });
   }
 }
+addEventListener("hashchange", showScreen);
 
-let queue = Promise.resolve();
-const playSound = (name) => (queue = queue.then(() => playNow(name)).catch(() => {}));
-
-async function playNow(name) {
-  const began = performance.now();
-  const step = (text) => steps.push(`${Math.round(performance.now() - began)} ms ${text}`);
-  const volume = Number($("volume").value), way = methodNow();
-  steps = [`${name}, method ${way}`];
-  // A warning means the mic is broken, so it always goes the safe way, with the mic closed.
-  if (!running || way === "direct" || (way === "stay" && name !== "warning")) {
-    await (running && way === "stay" ? chosen : player).play(name, volume);
-    step(`beep ended on ${await outputNow() || "unknown"}`);
-    return showSoundInfo();
-  }
-  recovering = true;
-  const extra = way === "long" ? 1000 : 0;
-  let problem;
-  try {
-    closeMic();
-    await atMost(500, context.suspend());
-    step("mic off");
-    await leaveSpeaker();
-    await wait(extra);
-    step(`sound on ${await outputNow() || "unknown"}`);
-    if (running) await player.play(name, volume);
-    step(`beep ended on ${await outputNow() || "unknown"}`);
-    await wait(350 + extra);              // the last note must leave the headset before the mic opens
-    player.stop();
-    if (running && name !== "warning") {
-      await Promise.race([listenAgain(), wait(9000).then(() => { throw new Error("The mic did not come back."); })]);
-      step("mic on, sound is coming in");
-    }
-  } catch (e) { problem = e; step(`problem: ${e.message}`); }
-  if (name === "warning") lastSound = 0;  // checkSound opens the mic again
-  if (!running) { closeMic(); setSession("auto"); }   // Stop was pressed during the beep
-  recovering = false;
-  if (problem) failed(reasonOf(problem));
-  else if (running && name !== "warning" && performance.now() >= alertUntil) showListening();
-  showSoundInfo();
-}
-const vehicleBeep = () => playSound("vehicle");
-
-// ---- Detection ----
-function onSound(piece) {
-  // An interrupted iPhone mic sends pure zeros. That does not count as sound.
-  if (loudnessOf(piece) > 0) lastSound = performance.now();
-  if (!running || recovering) return;
-  $("level").value = Math.min(1, Math.sqrt(loudnessOf(piece) * 4));
-  const joined = new Float32Array(buffer.length + piece.length);
-  joined.set(buffer);
-  joined.set(piece, buffer.length);
-  buffer = joined;
-  const size = Math.round(MODEL_SIZE / 16000 * context.sampleRate);
-  // If the phone was too slow, skip old sound so alerts are never late.
-  if (buffer.length > size * 3) buffer = buffer.slice(-size);
-  if (buffer.length < size) return;
-  const window = resample(buffer.subarray(0, size), context.sampleRate, MODEL_SIZE);
-  buffer = buffer.slice(size >> 1);
-  const categories = classifier.classify(boost(window, config), 16000)[0].classifications[0].categories;
-  const scores = Object.fromEntries(categories.map((c) => [c.categoryName, c.score]));
-  const result = logic.update(scores, loudnessOf(window), performance.now() / 1000);
-  if (result.alert) onAlert(result);
-}
-
-function onAlert({ name, score }) {
-  vehicleBeep();
-  show("alert", "VEHICLE NEARBY", `${name} (${score.toFixed(2)})`);
-  clearTimeout(alertTimer);
-  alertUntil = performance.now() + 2000;
-  alertTimer = setTimeout(() => {
-    if (!running) return;
-    if (recovering) show("off", "MIC PAUSED", "Turning the mic back on...");
-    else showListening();
-  }, 2000);
-  log.push({ time: new Date().toISOString(), class: name, score: Number(score.toFixed(3)), mic: micName });
-  log = log.slice(-2000);
-  localStorage.setItem(LOG_KEY, JSON.stringify(log));
-  showLog();
-}
-
-const showListening = () => show("on", "LISTENING", "Extra warning only. Look around.");
-
-// ---- Start and stop ----
-async function loadModel() {
-  const base = new URL("./vendor/mediapipe-1.1.1/", location.href).href;
-  classifier = await AudioClassifier.createFromOptions(
-    { wasmLoaderPath: base + "audio_wasm_internal.js", wasmBinaryPath: base + "audio_wasm_internal.wasm" },
-    { baseOptions: { modelAssetPath: "models/yamnet.tflite" }, maxResults: -1 });
-}
-
-function askForMic(deviceId) {
-  return navigator.mediaDevices.getUserMedia({
-    audio: {
-      // These phone filters are made for calls and would remove traffic sounds.
-      echoCancellation: false, noiseSuppression: false, autoGainControl: false,
-      ...(deviceId && { deviceId: { exact: deviceId } }),
-    },
+// A question with a clear way out. Gives back true for yes.
+function ask(title, text, yes) {
+  $("askTitle").textContent = title;
+  $("askText").textContent = text;
+  $("askYes").textContent = yes;
+  $("ask").showModal();
+  $("askNo").focus();
+  return new Promise((done) => {
+    const close = (answer) => { $("ask").close(); done(answer); };
+    $("askYes").onclick = () => close(true);
+    $("askNo").onclick = () => close(false);
+    $("ask").oncancel = () => done(false);
   });
 }
 
-const listMics = async () =>
-  (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput");
-const idsOf = (mics) => mics.map((d) => d.deviceId).sort().join();
+// ---- Words for time ----
+const clock = (seconds) => {
+  const s = Math.max(0, Math.floor(seconds)), two = (n) => String(n).padStart(2, "0");
+  return s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+};
+const secondsOf = (r) => (Date.parse(r.end) - Date.parse(r.start)) / 1000;
+const dayOf = (time) => new Date(time).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const countOf = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const describe = (r) => `${r.old ? "Tests before accounts" : clock(secondsOf(r))}, ${countOf(r.alerts.length, "alert")}`;
 
-function closeMic() {
-  stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
-  if (tap) {
-    // Without this, the old connection keeps sending silence and spoils the new sound.
-    tap.port.onmessage = null;
-    source.disconnect();
-    tap.disconnect();
-  }
-  stream = source = tap = undefined;
-  buffer = new Float32Array(0);
+// ---- Accounts ----
+async function withButton(form, work) {   // no double taps while the passcode is checked
+  const button = form.querySelector("button.button");
+  button.disabled = true;
+  try { await work(); } finally { button.disabled = false; }
 }
 
-async function newContext() {
-  chosen?.stop();
-  chosen = undefined;
-  if (context && context.state !== "closed") await atMost(1000, context.close());
-  context = new AudioContext();
-  await atMost(1000, context.resume());
-  await context.audioWorklet.addModule(`mic-worklet.js?v=${VERSION}`);
+function drawSignup() {
+  $("signupProblem").textContent = "";
+  document.querySelector('[data-screen="signup"] .back').href = store.me() ? "#settings" : "#welcome";
 }
+$("signupForm").onsubmit = (e) => {
+  e.preventDefault();
+  withButton(e.target, async () => {
+    const problem = store.checkNew($("newName").value, $("newPass").value);
+    $("signupProblem").textContent = problem;
+    if (problem) return;
+    await store.signUp($("newName").value, $("newPass").value);
+    e.target.reset();
+    go(store.me().safetyOk ? "settings" : "safety");
+  });
+};
 
-// Opens the mic and makes sure that sound really comes in. If the iPhone interrupted
-// the sound system, it starts over with a new one.
-async function listenAgain() {
-  for (let attempt = 0; attempt < 3 && running; attempt++) {
-    if (attempt) { reopened++; await newContext(); }
-    await openMic();
-    await atMost(1000, context.resume());
-    lastSound = 0;
-    for (let i = 0; i < 30; i++) {
-      if (lastSound) return;
-      await wait(50);
-    }
-  }
-  if (running) throw new Error("No sound from the mic. Trying again...");
-}
-
-async function openMic() {
-  closeMic();
-  setSession("play-and-record");
-  const turn = ++micTurn;
-  let next;
-  try {
-    next = await askForMic(pickedMic);
-  } catch (e) {
-    if (!pickedMic || e.name === "NotAllowedError") throw e;
-    pickedMic = "";                       // the picked mic was unplugged
-    next = await askForMic("");
-  }
-  if (turn !== micTurn || !running) {     // too late: Stop was pressed, or a newer try took over
-    next.getTracks().forEach((t) => t.stop());
-    throw new Error("The mic was not needed anymore.");
-  }
-  stream = next;
-  let mics = await listMics();
-  const headset = !pickedMic && headsetToUse(mics, stream.getAudioTracks()[0].label);
-  if (headset) {
-    // Close the iPhone mic first, then ask for the headset. The beep should follow it.
-    const phoneMic = stream;
-    phoneMic.getTracks().forEach((t) => t.stop());
-    stream = await askForMic(headset.deviceId).catch(() => askForMic(""));
-    mics = await listMics();
-  }
-  const track = stream.getAudioTracks()[0];
-  track.onended = () => failed("The microphone stopped.");
-  tap = new AudioWorkletNode(context, "mic-tap", { channelCount: 1, channelCountMode: "explicit" });
-  tap.port.onmessage = (e) => onSound(e.data);
-  source = context.createMediaStreamSource(stream);
-  source.connect(tap).connect(context.destination);   // tap makes no sound
-  buffer = new Float32Array(0);
-  knownMics = idsOf(mics);
-  const current = track.getSettings().deviceId;
-  $("mic").replaceChildren(...mics.map((d, i) => new Option(d.label || `Microphone ${i + 1}`, d.deviceId, false, d.deviceId === current)));
-  $("micRow").hidden = mics.length < 2;
-  micName = track.label || "Unknown mic";
-  const outs = await outputs();
-  // If the phone lists no outputs, act as if there is a headset.
-  headsetOut = outs.length ? outs.find((d) => d.deviceId !== "default" && !isPhoneSpeaker(d.label)) || null : {};
-  showMic(mics);
-}
-
-function showMic(mics) {
-  const phone = isPhoneMic(micName);
-  $("micNow").className = phone ? "phone" : "headset";
-  $("micTitle").textContent = phone ? "USING IPHONE MIC" : "USING HEADSET OR OTHER MIC";
-  $("micName").textContent = phone && mics.length < 2
-    ? `${micName}. ${
-      headsetOut ? "The beep goes to your headset." : "No headset found, so the beep uses the speaker."}` : micName;
-  $("micNow").hidden = false;
-  $("methods").hidden = !headsetProblem();
-  showSoundInfo();
-}
-
-// Helps to find sound problems from a screenshot.
-async function showSoundInfo() {
-  for (const b of $("methods").querySelectorAll("button")) b.setAttribute("aria-pressed", b.value === methodNow());
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  const names = (kind) => devices.filter((d) => d.kind === kind).map((d) => d.label || "no name").join(", ") || "none";
-  $("soundInfo").textContent = [
-    `Mic in use: ${micName}`, `Mics found: ${names("audioinput")}`, `Outputs found: ${names("audiooutput")}`,
-    `Version: ${VERSION}`, `Beep method: ${methodNow()} (picked: ${method})`, `Last sound: ${steps.join("; ") || "none yet"}`,
-    `Mic restarts: ${reopened}`, `Sound mode: ${navigator.audioSession?.type || "not available"}, ${context?.state}`,
-    `Rate: ${context?.sampleRate}`, `Browser: ${navigator.userAgent}`].join("\n");
-}
-
-async function keepScreenOn() {
-  try {
-    wakeLock = await navigator.wakeLock.request("screen");
-    $("screen").textContent = "Keep this page open and the screen on. Listening stops if you lock the phone or switch apps.";
-  } catch {
-    $("screen").textContent = "This phone did not let the page keep the screen on. Set Auto-Lock to Never while you run, then change it back.";
+function drawLogin() {
+  const people = store.accounts();
+  $("loginForm").hidden = $("forgot").hidden = !people.length;
+  $("loginProblem").textContent = $("pass").value = "";
+  $("names").replaceChildren(...people.map((a, i) =>
+    make("label", { className: "row pick" }, make("input", { type: "radio", name: "who", value: a.id, checked: i === 0 }), a.name)));
+  document.querySelector("#noAccounts")?.remove();
+  if (!people.length) {
+    $("loginForm").before(make("div", { id: "noAccounts" },
+      make("p", { textContent: "There is no account on this phone yet. Accounts are saved on the phone where they were made." }),
+      make("a", { className: "button", href: "#signup", textContent: "Create account" })));
   }
 }
-
-async function start() {
-  $("start").disabled = true;
-  player.silence();                       // must be first, while the tap still counts
-  show("off", "STARTING", "Loading the sound model...");
-  try {
-    await atMost(1000, queue);            // let an old beep finish first
-    player.silence();
-    await newContext();
-    if (!classifier) await loadModel();
-    logic = new AlertLogic(config, settings());
-    running = recovering = true;          // no alerts yet
-    await listenAgain();
-    if (method === "stay" && headsetProblem()) await chooseHeadset().catch(() => {});
-    recovering = false;
-    await keepScreenOn();
-    watchdog = setInterval(checkSound, 1000);
-    showListening();
-    vehicleBeep();
-    $("start").hidden = $("why").hidden = true;
-    $("stop").hidden = $("screen").hidden = false;
-  } catch (e) {
-    await stop();
-    show("error", "COULD NOT START", e.name === "NotAllowedError" ? "Please allow the microphone, then try again." : e.message);
+const picked = () => document.querySelector("[name=who]:checked")?.value;
+$("loginForm").onsubmit = (e) => {
+  e.preventDefault();
+  withButton(e.target, async () => {
+    const problem = await store.logIn(picked(), $("pass").value);
+    $("loginProblem").textContent = problem;
+    $("pass").value = "";
+    if (problem) $("pass").focus(); else go("home");
+  });
+};
+$("forgot").onclick = async () => {
+  const account = store.accounts().find((a) => a.id === picked());
+  if (await ask("Forgot your passcode?",
+    `It cannot be reset, because it is saved only on this phone in a scrambled form. You can delete the account "${account.name}" with its ${countOf(account.runs.length, "run")}, then make a new one.`,
+    "Delete this account")) { store.deleteAccount(account.id); showScreen(); }
+};
+$("guest").onclick = () => { store.useAsGuest(); go("home"); };
+$("logout").onclick = () => { store.logOut(); go(store.accounts().length ? "login" : "welcome"); };
+$("erase").onclick = async () => {
+  if (await ask("Delete all your data?", `This deletes your account, settings and ${countOf(store.me().runs.length, "run")} from this phone. You cannot undo this.`, "Delete my data")) {
+    store.deleteAccount(store.me().id);
+    go("welcome");
   }
-  $("start").disabled = false;
-}
+};
+$("safetyOk").onclick = () => {
+  const account = store.me();
+  account.safetyOk = new Date().toISOString();
+  store.save();
+  navigator.storage?.persist?.().catch(() => {});   // ask the browser to keep the data longer
+  go(account.checked ? "home" : "check");
+};
 
-// Sends sound to the headset while the mic stays on. Safari allows this only after a tap.
-async function chooseHeadset() {
-  const next = chosen || new ChosenOutput(context);
-  chosen = undefined;                     // if this fails, method "short" is used
-  try { await next.use(headsetOut.deviceId); } catch (e) { next.stop(); throw e; }
-  chosen = next;
+// ---- Sound check ----
+let tried = new Set(), loud = 0, oldMethod = "";
+function step(n) {
+  for (const d of all("[data-step]")) d.hidden = d.dataset.step !== String(n);
+  all(".steps li").forEach((li, i) => {
+    li.className = i + 1 < n ? "done" : "";
+    li.setAttribute("aria-current", i + 1 === n ? "step" : "false");
+  });
 }
-
-async function stop() {
-  running = recovering = false;
-  micTurn++;
-  player.stop();
-  chosen?.stop();
-  chosen = undefined;
-  clearInterval(watchdog);
-  clearTimeout(alertTimer);
-  closeMic();
-  await wakeLock?.release().catch(() => {});
-  if (context && context.state !== "closed") await context.close();
-  wakeLock = undefined;
-  setSession("auto");
-  $("micNow").hidden = $("micRow").hidden = true;
-  buffer = new Float32Array(0);
-  $("start").hidden = $("why").hidden = false;
-  $("stop").hidden = $("screen").hidden = true;
-  show("off", "OFF", "Not listening");
+// Without a clear "In my headset", the app keeps the way that it used before.
+function leaveCheck() {
+  ear.stop();
+  if (oldMethod) { settings().method = oldMethod; store.save(); }
 }
-
-// Tell the runner when listening breaks. A silent failure would be the worst case.
-function failed(reason) {
-  if (!running) return;
-  clearTimeout(alertTimer);
-  playSound("warning");
-  show("error", "NOT LISTENING", reason);
+function drawCheck() {
+  ear.stop();
+  tried = new Set();
+  oldMethod = settings().method;
+  $("micOn").disabled = false;
+  $("micOn").textContent = "Turn on the mic";
+  $("checkProblem")?.remove();
+  step(1);
 }
+$("micOn").onclick = async () => {
+  $("micOn").disabled = true;
+  $("micOn").textContent = "Turning on...";
+  $("checkProblem")?.remove();
+  const ok = await ear.start(false);
+  if (screen !== "check") return ear.stop();
+  $("micOn").disabled = false;
+  $("micOn").textContent = "Turn on the mic";
+  if (!ok) return $("micOn").before(make("p", { id: "checkProblem", className: "problem", role: "alert", textContent: lastState.detail }));
+  loud = 0;
+  $("micNext").disabled = true;
+  $("micNext").textContent = "Waiting for sound...";
+  step(2);
+};
+$("micNext").onclick = () => { step(3); askBeep("Play the beep", "Listen for three short tones in your headset."); };
 
-async function checkSound() {
-  if (performance.now() - lastSound < 2500 || recovering || document.hidden) return;
-  recovering = true;
-  let problem;
-  show("off", "RECONNECTING", "No sound from the mic. Trying again...");
-  try { await listenAgain(); } catch (e) { problem = e; }
-  recovering = false;
-  if (problem) failed(reasonOf(problem)); else if (running) showListening();
+function askBeep(title, help) {
+  $("beepAsk").textContent = title;
+  $("beepHelp").textContent = help;
+  $("beepPlay").hidden = false;
+  $("beepAnswers").hidden = true;
 }
-
-document.addEventListener("visibilitychange", async () => {
-  if (!running) return;
-  if (document.hidden) return failed("Come back to this page to keep listening.");
-  await keepScreenOn();
-  await atMost(1000, context.resume());
-  if (performance.now() - lastSound < 2500) showListening();   // if not, checkSound repairs it
+async function playCheck() {
+  $("beepPlay").hidden = $("beepAnswers").hidden = true;
+  $("beepAsk").textContent = "Playing...";
+  const account = store.me();
+  if (!account.triedStay && ear.now().headsetProblem) {
+    // The first time, try the best way: the one that never pauses the mic.
+    account.triedStay = true;
+    account.settings.method = "stay";
+    if (!await ear.useMethod()) account.settings.method = "short";
+    store.save();
+  }
+  const ok = await ear.testBeep();
+  if (screen !== "check") return;
+  if (!ok) return askBeep("The beep did not play", "Tap Play beep to try again.");
+  $("beepAsk").textContent = "Where did you hear it?";
+  $("beepHelp").textContent = "Pick where the whole beep came from.";
+  $("beepAnswers").hidden = false;
+}
+$("checkBeep").onclick = $("beepAgain").onclick = playCheck;
+$("beepAnswers").addEventListener("click", async (e) => {
+  const answer = e.target.value;
+  if (!answer) return;
+  const account = store.me(), state = ear.now();
+  if (answer === "yes") {
+    account.checked = new Date().toISOString();
+    account.pauses = state.pausing;
+    oldMethod = "";
+    store.save();
+    return go("home");
+  }
+  if (answer === "none" && account.settings.volume < 10) setVolume(Math.min(10, account.settings.volume + 2));
+  tried.add(account.settings.method);
+  const next = state.headsetProblem && ["stay", "short", "long"].find((m) => !tried.has(m));
+  if (next) {
+    account.settings.method = next;
+    store.save();
+    const allowed = await ear.useMethod();
+    if (!allowed) { tried.add("stay"); account.settings.method = tried.has("short") ? "long" : "short"; store.save(); }
+    askBeep("Let's try another way", "The app changed how it sends the beep. Play it again.");
+  } else {
+    tried = new Set();
+    askBeep("Check your headset", answer === "none"
+      ? "Turn up your phone's volume buttons, push the plug in all the way, then play it again."
+      : "Unplug the headset, plug it in again, then play the beep. If it stays on the speaker, check for an iPhone update.");
+  }
 });
 
-// ---- Settings and log ----
-function settings() {
-  return {
-    threshold: config.threshold * { high: 0.7, normal: 1, low: 1.5 }[$("sensitivity").value],
-    cooldown_seconds: Number($("cooldown").value),
-  };
+// ---- Home ----
+function drawHome() {
+  const account = store.me(), last = account.runs.at(-1);
+  $("hello").textContent = account.name ? `Ready, ${account.name}?` : "Ready to run?";
+  $("checkedWhen").textContent = account.checked ? `Passed ${dayOf(account.checked)}. Do it again before each run.` : "Not done yet. Do this before your run.";
+  $("checkRow").classList.toggle("todo", !account.checked);
+  $("lastRun").hidden = !last;
+  if (last) {
+    $("lastRun").href = `#summary/${last.id}`;
+    $("lastRun").querySelector("small").textContent = `${dayOf(last.start)}: ${describe(last)}`;
+  }
 }
 
-function showLog() {
-  $("count").textContent = log.length;
-  $("log").replaceChildren(...log.slice(-30).reverse().map((r) => {
-    const li = document.createElement("li");
-    li.textContent = `${new Date(r.time).toLocaleTimeString()}  ${r.class}  ${r.score.toFixed(2)}`;
-    return li;
-  }));
-}
-
-for (const id of ["sensitivity", "cooldown"]) {
-  $(id).onchange = () => { if (logic) logic.change(settings()); };
-}
-$("mic").onchange = () => {
-  pickedMic = $("mic").value;
-  if (running && !recovering) listenAgain().catch((e) => failed(reasonOf(e)));
+// ---- Run ----
+let lastState = {};
+const SIGNS = { on: ["circle", "i-headset"], alert: ["triangle", "i-car"], error: ["octagon", "i-mic-off"], off: ["circle", "i-pause"] };
+ear.on.state = (state) => {
+  lastState = state;
+  const [shape, picture] = SIGNS[state.kind];
+  document.querySelector('[data-screen="run"]').className = state.kind;
+  $("sign").className = `sign ${shape}`;
+  $("picture").setAttribute("href", `#${picture}`);
+  $("state").textContent = state.title;
+  $("detail").textContent = state.detail;
 };
-// Headset plugged in or pulled out: open the mic again so the phone uses the new one.
-navigator.mediaDevices?.addEventListener("devicechange", async () => {
-  if (!running || recovering || idsOf(await listMics()) === knownMics) return;
-  recovering = true;
-  let problem;
-  try { await listenAgain(); } catch (e) { problem = e; }
-  recovering = false;
-  if (problem) failed(reasonOf(problem)); else if (running) showListening();
-});
-$("start").onclick = start;
-$("test").onclick = () => {
-  if (recovering) return;
-  if (!running) player.silence();
-  vehicleBeep();
+ear.on.level = (value) => {
+  for (const m of all(".level")) m.value = value;
+  if (screen === "check" && value > 0.1 && ++loud === 3) {
+    $("micNext").disabled = false;
+    $("micNext").textContent = "Mic works. Next";
+  }
 };
-// Headset sound test: each button picks a method, then beeps with it.
-for (const b of $("methods").querySelectorAll("button")) {
-  b.onclick = async () => {
-    if (!running) return;
-    if (recovering) { $("methodNote").textContent = "The mic is paused now. Wait for LISTENING, then tap again."; return; }
-    method = b.value;
-    localStorage.setItem("vehicle-alert-method", method);
-    $("methodNote").textContent = "";
-    if (method === "stay") {
-      try { await chooseHeadset(); }
-      catch (e) { $("methodNote").textContent = `This iPhone did not allow A (${e.name}). Try B.`; return showSoundInfo(); }
-    }
-    await vehicleBeep();
-    if (method === "stay" && isPhoneSpeaker(await outputNow())) {
-      $("methodNote").textContent = "Your iPhone says A is still on the speaker. If you heard it there, tap B.";
-    }
-  };
+ear.on.changed = () => {
+  const s = ear.now();
+  $("micUsed").textContent = s.micName ? `Using: ${s.micName}` : "";
+  $("keepOpen").textContent = s.screenOn
+    ? "Keep this page open. Listening stops if you lock the phone or switch apps."
+    : "Your phone may turn the screen off, which stops listening. Set Auto-Lock to Never for this run.";
+  if (screen === "info") drawInfo();
+};
+ear.on.alert = (alert) => {
+  if (!run) return;
+  run.alerts.push(alert);
+  saveRun();
+  drawFacts();
+};
+
+function drawFacts() {
+  $("time").textContent = clock((Date.now() - Date.parse(run.start)) / 1000);
+  $("count").textContent = run.alerts.length;
+  $("countWord").textContent = run.alerts.length === 1 ? "alert" : "alerts";
+}
+function saveRun() {
+  run.end = new Date().toISOString();
+  lastSave = performance.now();
+  store.save();
+}
+function tick() {
+  if (!run) return;
+  const time = performance.now();
+  if (ear.now().hearing) run.heard += Math.min(2, (time - lastTick) / 1000);
+  lastTick = time;
+  drawFacts();
+  if (time - lastSave > 5000) saveRun();   // a run is not lost if the browser closes
 }
 
+$("start").onclick = async () => {
+  if (run) return;
+  $("startProblem").textContent = "";
+  const starting = ear.start();           // first, while the tap still counts
+  run = store.newRun();
+  lastTick = lastSave = performance.now();
+  ticker = setInterval(tick, 250);
+  drawFacts();
+  $("keepOpen").textContent = "";
+  go("run");
+  const mine = run, ok = await starting;
+  if (run !== mine) return;               // Stop was pressed while starting
+  if (ok) {
+    store.me().pauses = ear.now().pausing;
+    return store.save();
+  }
+  clearInterval(ticker);
+  store.deleteRun(run.id);
+  run = null;
+  go("home");
+  $("startProblem").textContent = `${lastState.title}. ${lastState.detail}`;
+};
+
+async function endRun() {
+  if (!run) return;
+  clearInterval(ticker);
+  tick();
+  saveRun();
+  const { id } = run;
+  run = null;
+  await ear.stop();
+  go(`summary/${id}`);
+}
 // Hold for one second, so sweat or an armband does not stop it by accident.
+let holdTimer;
 const endHold = () => { clearTimeout(holdTimer); $("stop").classList.remove("holding"); };
 $("stop").onpointerdown = () => {
   $("stop").classList.add("holding");
-  holdTimer = setTimeout(() => { endHold(); stop(); }, 1000);
+  holdTimer = setTimeout(() => { endHold(); endRun(); }, 1000);
 };
 for (const e of ["pointerup", "pointerleave", "pointercancel"]) $("stop").addEventListener(e, endHold);
 $("stop").oncontextmenu = (e) => e.preventDefault();
+$("stop").onclick = (e) => { if (e.detail === 0) endRun(); };   // keyboard and VoiceOver
 
-$("save").onclick = () => {
-  const two = (n) => String(n).padStart(2, "0");
-  const local = (t) => {   // phone time, not UTC
-    const d = new Date(t);
-    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
-  };
-  const text = (v) => `"${String(v || "").replaceAll('"', '""')}"`;
-  const rows = log.map((r) => `${local(r.time)},${text(r.class)},${r.score},${text(r.mic)}`);
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([["time,detected_class,score,microphone", ...rows].join("\n")], { type: "text/csv" }));
-  link.download = "vehicle-alert-log.csv";
+// Shows right away that the tap worked, because the beep can take a second to come.
+async function test(button, note) {
+  const text = button.dataset.text ||= button.textContent;
+  button.textContent = "Beeping...";
+  button.setAttribute("aria-busy", "true");
+  if (note) note.textContent = "";
+  const ok = await ear.testBeep();
+  button.textContent = text;
+  button.removeAttribute("aria-busy");
+  if (!ok && note) note.textContent = "The beep did not play. Tap again. If it keeps failing, do the sound check.";
+  return ok;
+}
+$("runBeep").onclick = async () => {
+  const ok = await test($("runBeep"));
+  if (!ok && run) $("detail").textContent = "The test beep did not play. Tap Test beep again.";
+};
+$("test").onclick = () => test($("test"), $("testNote"));
+
+// ---- History and summary ----
+function drawHistory() {
+  const runs = [...store.me().runs].reverse();
+  $("noRuns").hidden = runs.length > 0;
+  $("runs").hidden = $("saveAll").hidden = !runs.length;
+  $("runs").replaceChildren(...runs.map((r) => {
+    const row = make("a", { className: "row", href: `#summary/${r.id}` },
+      make("span", {}, make("b", { textContent: dayOf(r.start) }), make("small", { textContent: describe(r) })));
+    row.insertAdjacentHTML("beforeend", '<svg aria-hidden="true"><use href="#i-next"/></svg>');
+    return row;
+  }));
+}
+
+function drawSummary(id) {
+  const r = shownRun = store.findRun(id), wrong = r.alerts.filter((a) => a.wrong).length;
+  $("runTitle").textContent = r.old ? "Tests before accounts" : dayOf(r.start);
+  const facts = [["Alerts", r.alerts.length], ["False alarms", wrong]];
+  if (!r.old) facts.unshift(["Time", clock(secondsOf(r))], ["Mic was listening", clock(r.heard)]);
+  $("totals").replaceChildren(...facts.map(([name, value]) =>
+    make("div", {}, make("dt", { textContent: name }), make("dd", { textContent: value }))));
+  $("alertsHelp").hidden = $("alerts").hidden = !r.alerts.length;
+  $("alertsTitle").textContent = r.alerts.length ? "Alerts" : "No alerts in this run";
+  $("alerts").replaceChildren(...r.alerts.map((a) => {
+    const mark = make("button", { className: "mark", textContent: a.wrong ? "Marked false" : "False alarm" });
+    mark.setAttribute("aria-pressed", Boolean(a.wrong));
+    mark.onclick = () => {
+      a.wrong = !a.wrong;
+      store.save();
+      const place = [...$("alerts").children].indexOf(mark.parentElement);
+      drawSummary(id);
+      $("alerts").children[place].querySelector("button").focus({ preventScroll: true });
+    };
+    const time = new Date(a.time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+    return make("div", { className: "row" }, make("span", {}, make("b", { textContent: time }), make("small", { textContent: a.class })), mark);
+  }));
+}
+
+function download(runs, name) {
+  const link = make("a", { download: name, href: URL.createObjectURL(new Blob([store.csvOf(runs)], { type: "text/csv" })) });
   link.click();
-};
-$("clear").onclick = () => {
-  if (!confirm("Delete the whole log?")) return;
-  log = [];
-  localStorage.removeItem(LOG_KEY);
-  showLog();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+$("saveAll").onclick = () => download(store.me().runs, "vehicle-alert-log.csv");
+$("saveRun").onclick = () => download([shownRun], `vehicle-alert-run-${shownRun.start.slice(0, 10)}.csv`);
+$("deleteRun").onclick = async () => {
+  if (await ask("Delete this run?", "This deletes its time and alerts from this phone. You cannot undo this.", "Delete run")) {
+    store.deleteRun(shownRun.id);
+    go("history");
+  }
 };
 
+// ---- Settings ----
+function choices(id, options) {
+  $(id).replaceChildren(...options.map(([value, text]) => {
+    const input = make("input", { type: "radio", name: id, value });
+    input.onchange = () => { settings()[id] = value; store.save(); drawSettings(); };
+    return make("label", {}, input, make("span", { textContent: text }));
+  }));
+}
+choices("seconds", [[2, "2 s"], [4, "4 s"], [6, "6 s"], [10, "10 s"]]);
+choices("sensitivity", [["low", "Low"], ["normal", "Normal"], ["high", "High"]]);
+
+function setVolume(value) {
+  settings().volume = value;
+  store.save();
+  drawVolume();
+}
+function drawVolume() {
+  for (const label of all(".volume")) {
+    label.querySelector("input").value = settings().volume;
+    label.querySelector("output").textContent = settings().volume;
+  }
+}
+for (const slider of all(".volume input")) {
+  slider.oninput = () => setVolume(Number(slider.value));
+  slider.onchange = () => (screen === "settings" ? test($("test"), $("testNote")) : $("beepAnswers").hidden || playCheck());
+}
+
+function drawSettings() {
+  const account = store.me(), s = settings();
+  drawVolume();
+  for (const id of ["seconds", "sensitivity"]) for (const i of all("input", $(id))) i.checked = i.value === String(s[id]);
+  $("secondsHelp").textContent = s.seconds < 4 && account.pauses
+    ? "With your headset, the fastest is about 4 seconds, because the iPhone must pause its mic for each beep."
+    : `If a vehicle keeps making sound, you hear another beep after about ${s.seconds} seconds.`;
+  $("sensitivityHelp").textContent = {
+    low: "Fewer false alarms, but it misses more vehicles.", normal: "Good for most roads.",
+    high: "Finds more vehicles, but gives more false alarms." }[s.sensitivity];
+  $("account").textContent = account.hash ? account.name : "Using the app without an account";
+  $("makeAccount").hidden = Boolean(account.hash);
+  $("logout").hidden = !account.hash;
+  $("version").textContent = `Version ${ear.VERSION}`;
+}
+async function drawInfo() { $("soundInfo").textContent = await ear.soundInfo(); }
+function drawPrivacy() {
+  document.querySelector('[data-screen="privacy"] .back').href = store.me() ? "#settings" : "#welcome";
+}
+
+// ---- Start of the page ----
 // Links opened inside Messenger, Facebook and similar apps use a limited browser.
 $("inApp").hidden = !/FBAN|FBAV|FB_IAB|Messenger|Instagram|TikTok|Line\//i.test(navigator.userAgent);
-$("version").textContent = `Version ${VERSION}`;
-showLog();
+drawVolume();
 try {
-  config = await (await fetch(`config.json?v=${VERSION}`)).json();
-  $("cooldown").value = String(config.cooldown_seconds);
-  show("off", "OFF", "Not listening");
-  $("start").disabled = false;            // the button is off until everything is ready
+  await ear.setUp(settings);
+  showScreen();
 } catch {
-  show("error", "NOT READY", "The page did not load fully. Check your internet and reload.");
+  $("loading").textContent = "The app did not load fully. Check your internet and reload.";
 }
 navigator.serviceWorker?.register("sw.js").catch(() => {});
